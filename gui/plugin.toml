@@ -1,6 +1,6 @@
 id = "subagent-bar"
 name = "Subquery"
-version = "1.7.6"
+version = "1.8.0"
 contract = "1.22"
 entry = "init.ts"
 description = "Send messages and commands or change the model in the active session."
@@ -8,3 +8,6 @@ capabilities = ["server-write"]
 
 [[stores]]
 name = "sidebar-width"
+
+[[stores]]
+name = "bottom-toolbar"

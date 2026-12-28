@@ -5,9 +5,10 @@ const ts = require("typescript")
 const source = fs.readFileSync(`${__dirname}/../gui/init.ts`, "utf8")
 const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS })
 
-function setup(options = {}, editors = [], hotState) {
+// Most regression tests exercise the original stacked layout explicitly.
+function setup(options = {}, editors = [], hotState, settings = new Map([["bottom-toolbar",false]])) {
   let editorIndex = 0
-  const ui = { frame: (style, rows = []) => Object.assign(rows, {style}), row: (_, items) => items,
+  const ui = { frame: (style, rows = []) => Object.assign(rows, {style}), row: (style, items) => Object.assign(items,{style}),
     field: x => x, button: x => x, badge: x => x, select:x=>x,
     col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
   const h = {
@@ -33,7 +34,7 @@ function setup(options = {}, editors = [], hotState) {
   const services = {
     System: { Now: () => h.now },
     Layout: { Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
-    Store: { Value: (_,initial) => ({Get:()=>h.left ?? initial, Set:v=>h.left=v}) },
+    Store: { Value: (key,initial) => ({Get:()=>settings.get(key) ?? initial, Set:v=>settings.set(key,v)}) },
     Sessions: { Routed: () => h.session, Open: () => [h.session], RoutedChanged: {Connect: fn=>h.routeChanged=fn},
       Changed: {Connect: fn=>h.sessionChanged=fn} },
     Popover: { Open: spec=>h.open=spec, Close: ()=>h.open=null },
@@ -65,7 +66,8 @@ function setup(options = {}, editors = [], hotState) {
   }
   const ctx = {
     options,
-    GetService: k => services[k], AddSlot: s => h.slots[s.at] = s, AddCommand: c => h.toggle = c.run,
+    GetService: k => services[k], AddSlot: s => h.slots[s.at] = s,
+    AddCommand: c => h[c.id==="toggle-regular" ? "toggle" : c.id] = c.run,
     AddSetting: s => h.setting = s, AddPopover: spec=>h.popup=spec,
     BindHotState(save, load) { h.save = save; if (hotState) load(hotState) },
     CreateSignal: () => ({Fire(){}, Version:()=>1}),
@@ -83,17 +85,97 @@ function setup(options = {}, editors = [], hotState) {
   h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
+  h.toolbar = () => h.bar().find(x=>x.style.key==="toolbar")
+  h.input = () => h.bar().find(x=>x.style.key==="input")
   h.button = label => {
-    const [toolbar,[commands,,actions]] = h.bar()
-    return [...actions,...commands.items,...toolbar].find(x=>x?.text===label)
+    const row = h.input(), toolbar = h.toolbar()
+    const actions = [...row,...toolbar].find(x=>x?.style?.key==="delivery")
+    return [...actions,...(row[0].items ?? []),...toolbar].find(x=>x?.text===label)
   }
-  h.openModels = () => h.bar()[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
-  h.agent = () => h.bar()[0].find(x=>x?.style?.key==="subquery-agents").style
-  h.field = () => h.bar()[1].find(x=>x.multiline)
+  h.openModels = () => h.toolbar().find(x=>x?.style?.key==="subquery-models").style.onPress()
+  h.agent = () => h.toolbar().find(x=>x?.style?.key==="subquery-agents").style
+  h.field = () => h.input().find(x=>x.multiline)
   h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
   h.reasoning = () => h.picker()[3].map(x=>x.style)
   return h
 }
+
+test("bottom toolbar follows Desktop spacing and preserves the draft and staged model", async () => {
+  const settings = new Map([["bottom-toolbar",false]]), editors = []
+  const h = setup({},editors,undefined,settings)
+  assert.deepEqual(h.bar().map(x=>x.style.key),["toolbar","input"])
+  h.field().editor.SetText("/model second/org/next#max")
+  h.field().onSubmit()
+  h.field().editor.SetText("first\nsecond")
+  h.button("Force").onPress()
+  h["toggle-bottom-toolbar"]()
+  const [input,toolbar] = h.bar()
+  assert.equal(input[0].multiline,true)
+  assert.equal(input[0].maxH,180)
+  assert.equal(input.length,1)
+  assert.deepEqual(toolbar.at(-1).map(x=>x.key),["queue","send"])
+  assert.deepEqual([toolbar.style.h,toolbar.style.px,toolbar.style.gap],[44,8,2])
+  assert.equal(toolbar[0].icon,"plus")
+  assert.equal(toolbar[0].label,"Session commands")
+  assert.equal(toolbar[1].style.key,"subquery-agents")
+  assert.equal(toolbar[2].style.key,"subquery-models")
+  h.width = 410
+  assert.equal(h.input().length,1)
+  assert.equal(h.toolbar().at(-1).style.direction,"row")
+  assert.deepEqual(h.calls,[])
+  const reload = setup({},editors,h.save(),settings)
+  assert.equal(reload.bar()[0].style.key,"input")
+  assert.equal(reload.field().editor.Text(),"first\nsecond")
+  assert.ok(reload.button("Next ×"))
+  reload.toolbar()[0].onPress()
+  await reload.done
+  assert.equal(reload.menu.anchorKey,"subquery-commands")
+  reload.button("Queue").onPress()
+  await reload.done
+  assert.deepEqual(reload.calls.filter(x=>x[0]==="POST").map(x=>x[2]),[
+    {model:{providerID:"second",id:"org/next",variant:"max"}},
+    {text:"first\nsecond",delivery:"steer"},
+  ])
+  reload["toggle-bottom-toolbar"]()
+  assert.equal(reload.bar()[0].style.key,"toolbar")
+})
+
+test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends normally", async () => {
+  const h = setup({},[],undefined,new Map())
+  const actions = () => h.toolbar().at(-1)
+  const arrow = () => actions().at(-1)
+  assert.equal(h.bar()[0].style.key,"input")
+  assert.equal(arrow().icon,"arrow-up")
+  assert.equal(arrow().disabled,true)
+  h.field().editor.SetText("follow up")
+  arrow().onPress()
+  assert.equal(arrow().text,"Force?")
+  assert.deepEqual(h.calls,[])
+  h.button("Queue").onPress()
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[2]),[{text:"follow up",delivery:"steer"}])
+  h.field().editor.SetText("interrupt")
+  arrow().onPress()
+  assert.equal(h.calls.length,1)
+  arrow().onPress()
+  await h.done
+  assert.deepEqual(h.calls.slice(1).map(x=>x[1]),[
+    "/api/session/ses_a/interrupt?resume=false","/api/experimental/session/ses_a/wait","/api/session/ses_a/prompt",
+  ])
+  assert.deepEqual(h.calls.at(-1)[2],{text:"interrupt",delivery:"steer",resume:true})
+  h.field().editor.SetText("/model first/org/example#low")
+  assert.equal(actions().length,1)
+  arrow().onPress()
+  assert.equal(h.calls.length,4)
+  h.session.busy = false
+  h.field().editor.SetText("idle")
+  assert.equal(actions().length,1)
+  assert.equal(arrow().label,"Send")
+  arrow().onPress()
+  await h.done
+  assert.deepEqual(h.calls.slice(4).map(x=>x[1]),["/api/session/ses_a/model","/api/session/ses_a/prompt"])
+  assert.deepEqual(h.calls.at(-1)[2],{text:"idle",delivery:"steer"})
+})
 
 test("agent dropdown uses live project IDs and keeps the model and unsent message", async () => {
   const h = setup()

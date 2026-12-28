@@ -72,6 +72,7 @@ export default plugin.defineWindow((ctx) => {
   const initialWidth = typeof configured === "number" && configured >= 0 && configured <= 640
     ? configured : DEFAULT_SIDEBAR
   const sidebar = ctx.GetService("Store").Value("sidebar-width", initialWidth)
+  const bottomToolbar = ctx.GetService("Store").Value("bottom-toolbar", true)
   const popover = ctx.GetService("Popover")
   const filter = ctx.CreateEditor()
   const toast = ctx.GetService("Toast")
@@ -314,6 +315,17 @@ export default plugin.defineWindow((ctx) => {
   })
 
   ctx.AddCommand({
+    id: "toggle-bottom-toolbar",
+    title: "Subquery: Toggle bottom toolbar",
+    run: () => {
+      disarm()
+      if (picker) { picker = undefined; popover.Close() }
+      bottomToolbar.Set(!bottomToolbar.Get())
+      changed.Fire()
+    },
+  })
+
+  ctx.AddCommand({
     id: "toggle-regular",
     title: "Subquery: Toggle bar in regular sessions",
     run: () => { regular = !regular; changed.Fire() },
@@ -354,7 +366,8 @@ export default plugin.defineWindow((ctx) => {
       const left = desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
       const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
-      const version = [key, name, current, selection, modelTitle, directory, busy, compact, left, right, width, writable,
+      const bottom = bottomToolbar.Get()
+      const version = [key, name, current, selection, modelTitle, directory, busy, compact, left, right, width, writable, bottom,
         message.Version(), revision].join("|")
 
       function active() {
@@ -559,18 +572,48 @@ export default plugin.defineWindow((ctx) => {
         const disabled = locked || !message.Text().trim()
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
         const confirming = armed?.key === key && busy && !disabled && !modelCommand
-        const bar = ui.frame({
-          direction: "col", w: "full", maxW: childSlot ? undefined : 720,
-          keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
-          gap: 6, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
-        }, [
-          ui.row({ w: "full", align: "center", gap: 6 }, [
+        const commands = ui.button({ key: "subquery-commands", text: bottom ? undefined : "/",
+          icon: bottom ? "plus" : undefined, label: "Session commands", help: "Choose a command",
+          variant: bottom ? "ghost" : "outline", disabled: locked, onPress: view.Handler(pickCommand) })
+        const forceSend = busy && !modelCommand
+        const confirmHelp = "Click again to interrupt and send. Esc cancels."
+        const forceHelp = "Click twice within 3 seconds to interrupt and send"
+        // Queue is the non-interrupting Steer action. The arrow only forces a
+        // running session, and its right edge stays fixed during confirmation.
+        const actions = bottom ? ui.frame({ key: "delivery", direction: "row",
+          h: 28, align: "center", gap: 4, shrink: false }, [
+          ...(forceSend ? [ui.button({ key: "queue", text: "Queue", size: "small",
+            variant: "outline", disabled, help: "Steer before the next model call without interrupting",
+            onPress: view.Handler(() => send("steer")) })] : []),
+          ui.button({ key: "send", w: confirming ? 68 : 28, h: 28, px: 0,
+            icon: confirming ? undefined : "arrow-up", text: confirming ? "Force?" : undefined,
+            label: confirming ? "Confirm force send" : forceSend ? "Force send" : "Send",
+            variant: confirming ? "danger" : "primary", disabled,
+            help: confirming ? confirmHelp : forceSend ? forceHelp : modelCommand ? "Select model for the next send" : "Send",
+            onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }),
+        ]) : ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
+          ui.button({ key: "steer", w: "full", grow: 1, size: "small", icon: "arrow-up", text: "Steer",
+            variant: "primary", disabled,
+            help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
+            onPress: view.Handler(() => send("steer")) }),
+          ui.button({ key: "force", w: "full", grow: 1, size: "small",
+            text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
+            disabled: disabled || !busy || modelCommand,
+            help: confirming ? confirmHelp : busy ? forceHelp : "No running task to interrupt",
+            onPress: view.Handler(() => send("force")) }),
+        ])
+        // Desktop 2.6.7: session-view/src/composer/view.rs, toolbar_frame.
+        // Desktop omits the composer on child tabs, so use the plugin's editor.
+        const toolbar = ui.row({ key: "toolbar", w: "full", align: "center",
+          h: bottom ? 44 : undefined, px: bottom ? 8 : 0, gap: bottom ? 2 : 6 }, [
+            ...(bottom ? [commands] : []),
             ui.frame({ key: "subquery-agents", direction: "row", align: "center",
-              h: 28, maxW: compact ? 116 : 180, px: 6, gap: 4, radius: 6,
-              fill: "surface-2", hover: "surface-hover", press: "surface-press",
+              h: 28, maxW: compact ? 116 : 180, shrink: bottom, minW: 0, px: 6, gap: 4, radius: 6,
+              fill: bottom ? undefined : "surface-2", hover: "surface-hover", press: "surface-press",
               label: `Switch agent: ${name}`, help: `Switch agent (${name})`,
               focusable: true, disabled: locked, onPress: view.Handler(pickAgent) }, [
-              ui.text(name, { size: 13, weight: "medium", color: "text-strong", truncate: true,
+              ui.text(bottom ? name.charAt(0).toUpperCase() + name.slice(1) : name,
+                { size: 13, weight: "medium", color: "text-strong", truncate: true,
                 minW: 0, shrink: true }),
               ui.icon("chevron-down", { size: 12, color: "icon-base" }),
             ]),
@@ -579,7 +622,7 @@ export default plugin.defineWindow((ctx) => {
               hover: "surface-hover", press: "surface-press", focusable: true,
               onPress: view.Handler(pickModel) }, [
               ui.text(modelTitle, { size: 13, color: "text-base", shrink: true, minW: 0, truncate: true }),
-              !!selected?.variant && ui.text(effortLabel(selected.variant), { color: "text-weak", size: 13 }),
+              !!selected?.variant && !(bottom && compact) && ui.text(effortLabel(selected.variant), { color: "text-weak", size: 13 }),
               ui.icon("chevron-down", { size: 12 }),
             ]),
             !!draft.nextModel && ui.button({
@@ -589,33 +632,27 @@ export default plugin.defineWindow((ctx) => {
                 if (!draft.pending && active()) { disarm(); draft.nextModel = undefined; changed.Fire() }
               }),
             }),
-          ]),
-          // The editor sets the row height. Stretch the two actions together
-          // to its edges, keeping the slash button centered independently.
-          ui.frame({ direction: "row", w: "full", align: "stretch", gap: 6 }, [
-            ui.col({ justify: "center" }, [
-              ui.button({ key: "subquery-commands", text: "/", variant: "outline",
-                disabled: locked, onPress: view.Handler(pickCommand) }),
-            ]),
-            ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: 128,
+            ...(bottom ? [ui.frame({ grow: 1, minW: 0 }), actions] : []),
+        ])
+        // The editor sets the row height. Stretch the two actions together
+        // to its edges, keeping the slash button centered independently.
+        const input = ui.frame({ key: "input", direction: "row", w: "full", align: "stretch",
+          px: bottom ? 8 : 0, gap: 6 }, [
+            ...(bottom ? [] : [ui.col({ justify: "center" }, [commands])]),
+            ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: bottom ? 180 : 128,
               keys: confirming ? ["Escape"] : undefined,
               multiline: true, readOnly: draft.pending,
-              placeholder: writable ? `Message ${name} or /command · Ctrl+Enter` : "Server offline or read-only",
+              placeholder: !writable ? "Server offline or read-only" :
+                bottom ? "Add follow-up, / for commands…" : `Message ${name} or /command · Ctrl+Enter`,
               onSubmit: view.Handler(() => send("steer")) }),
-            ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
-              ui.button({ key: "steer", w: "full", grow: 1, size: "small", icon: "arrow-up", text: "Steer",
-                variant: "primary", disabled,
-                help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
-                onPress: view.Handler(() => send("steer")) }),
-              ui.button({ key: "force", w: "full", grow: 1, size: "small",
-                text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
-                disabled: disabled || !busy || modelCommand,
-                help: confirming ? "Click again to interrupt and send. Esc cancels." :
-                  busy ? "Click twice within 3 seconds to interrupt and send" : "No running task to interrupt",
-                onPress: view.Handler(() => send("force")) }),
-            ]),
-          ]),
+            ...(bottom ? [] : [actions]),
         ])
+        const bar = ui.frame({
+          direction: "col", w: "full", maxW: childSlot ? undefined : 720,
+          keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
+          gap: bottom ? 0 : 6, px: bottom ? 0 : compact ? 6 : 12, pt: 8, pb: bottom ? 0 : 8,
+          fill: "bg-base", radius: 10, shadow: "raised",
+        }, bottom ? [input, toolbar] : [toolbar, input])
         if (!childSlot) return bar
         return ui.frame({
           direction: "col", w: "full", align: "center",
