@@ -5,7 +5,7 @@ const ts = require("typescript")
 const source = fs.readFileSync(`${__dirname}/../gui/init.ts`, "utf8")
 const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS })
 
-function setup() {
+function setup(options = {}) {
   const ui = { frame: (style, rows) => Object.assign(rows.flat(), {style}), row: (_, items) => items,
     field: x => x, button: x => x, badge: x => x, select:x=>x,
     col:(_,items)=>items, virtualList:x=>x, text:text=>({text}) }
@@ -32,6 +32,7 @@ function setup() {
     Toast: { Show() {}, Info() {}, Error(title) { h.error = title } },
   }
   const ctx = {
+    options,
     GetService: k => services[k], AddSlot: s => h.slots[s.at] = s, AddCommand: c => h.toggle = c.run,
     AddSetting: s => h.setting = s, AddPopover: spec=>h.popup=spec,
     CreateSignal: () => ({Fire(){}, Version:()=>1}),
@@ -57,8 +58,8 @@ test("one bar per tab; reserve side panels and reclaim insets on narrow windows"
   h.width = 1608
   h.right = 496
   assert.equal(h.render("composer.before"),null)
-  assert.equal(h.render().style.pl,346)
-  assert.equal(h.render().style.pr,521)
+  assert.equal(h.render().style.pl,248)
+  assert.equal(h.render().style.pr,512)
   h.right = 0
   assert.equal(h.render().style.pr,8)
   h.width = 600
@@ -67,6 +68,17 @@ test("one bar per tab; reserve side panels and reclaim insets on narrow windows"
   h.toggle()
   assert.equal(h.render("window.bottom"),null)
   assert.equal(h.render("composer.before").style.maxW,720)
+})
+
+test("native window-main, side-column and timeline-area rectangles align to subpixel precision", () => {
+  const h = setup({sidebarWidth:341.30694580078125})
+  h.width = 1528.39599609375
+  h.right = 502.49530029296875
+  const {pl,pr} = h.render().style
+  assert.equal(pl,349.30694580078125)
+  assert.equal(h.width - pl - pr,660.59375)
+  h.right -= 75
+  assert.equal(h.width - h.render().style.pl - h.render().style.pr,735.59375)
 })
 
 test("regular tabs opt in, drafts are isolated, stale handlers cannot send", () => {
@@ -118,6 +130,7 @@ test("model dropdown opens up, searches and applies without prompting", async ()
   h.field().editor.SetText("unsent")
   h.button("first/org/example").onPress()
   assert.equal(h.open.side,"top")
+  assert.equal(h.picker().style.fill,"bg-base")
   assert.match(h.picker()[1].renderRow(0).text,/✓ org\/example/)
   h.picker()[0].editor.SetText("second")
   assert.equal(h.picker()[1].count,1)

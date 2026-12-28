@@ -12,7 +12,7 @@ Desktop loads the TypeScript directly. No build, external service, or API key is
 
 ## Use
 
-OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery reserves space for the open side panel. Desktop does not report the left session list width. Search Settings for **Subquery: Left sidebar width** to adjust the 346-point default, or set it to zero when the sidebar is hidden. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
+OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
 - **Send** or **Ctrl+Enter** (**Cmd+Enter** on macOS) submits the message. Enter inserts a newline. **Steer** delivers before the next model call; **Queue** waits until the current work finishes.
 - Click **/** to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.

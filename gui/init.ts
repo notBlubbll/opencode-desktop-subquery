@@ -1,6 +1,13 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
 
+// Desktop v2.6.7: features/panels/src/width.rs (session_row_available,
+// side_slot_width) and apps/desktop/src/shell/view/mod.rs (panel_inset_x).
+// SideWidth() reports the panel alone. The outer gutter and divider are extra.
+const ROW_INSET = 8
+const ROW_GAP = 8
+const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
+
 type Draft = {
   message: Editor
   pending: boolean
@@ -36,7 +43,10 @@ export default plugin.defineWindow((ctx) => {
   const models = ctx.GetService("Models")
   const menu = ctx.GetService("Menu")
   const layout = ctx.GetService("Layout")
-  const leftInset = ctx.GetService("Store").Value("left-inset", 346)
+  const configured = ctx.options.sidebarWidth
+  const initialWidth = typeof configured === "number" && configured >= 0 && configured <= 640
+    ? configured : DEFAULT_SIDEBAR
+  const sidebar = ctx.GetService("Store").Value("sidebar-width", initialWidth)
   const popover = ctx.GetService("Popover")
   const filter = ctx.CreateEditor()
   const toast = ctx.GetService("Toast")
@@ -113,7 +123,10 @@ export default plugin.defineWindow((ctx) => {
           const ref = `${item.providerId}/${item.modelId}`
           if (ref !== state.selected) state.choose(ref)
         }
-        return ui.col({ w: "full", pad: 8, gap: 6 }, [
+        return ui.frame({
+          direction: "col", w: "full", pad: 8, gap: 6, fill: "bg-base",
+          border: "border-weak", borderWidth: 1, radius: 10, shadow: "floating", clip: true,
+        }, [
           ui.field({ editor: filter, key: "model-search", w: "full", clearable: true,
             placeholder: "Search models or providers",
             onSubmit: view.Handler(() => { if (choices.length) choose(choices[0]) }) }),
@@ -134,13 +147,13 @@ export default plugin.defineWindow((ctx) => {
   })
 
   ctx.AddSetting({
-    id: "left-inset",
+    id: "sidebar-width",
     title: "Subquery: Left sidebar width",
     description: "Space beside the subagent input in desktop layouts. Set to 0 for a hidden sidebar.",
     render: view => ui.slider({
-      key: "left-inset", value: leftInset.Get(), min: 0, max: 600, step: 1, w: 200,
+      key: "sidebar-width", value: sidebar.Get(), min: 0, max: 640, step: 1, w: 200,
       showValue: true, onChange: view.Handler(event => {
-        if (event.numberValue !== undefined) leftInset.Set(event.numberValue)
+        if (event.numberValue !== undefined) sidebar.Set(event.numberValue)
       }),
     }),
   })
@@ -181,11 +194,9 @@ export default plugin.defineWindow((ctx) => {
       const name = session.agent || (parentId ? "subagent" : "session")
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
-      // The window slot spans both sidebars. Desktop exposes the right pane's
-      // width but not the session list width. Keep at least 320pt when possible.
-      const right = desktop && layout.RegionOpen(id)
-        ? Math.min(Math.max(0, layout.SideWidth()) + 25, Math.max(0, width - 320)) : desktop ? 8 : 0
-      const left = desktop ? Math.min(leftInset.Get(), Math.max(0, width - right - 320)) : 0
+      const side = desktop && layout.RegionOpen(id) ? layout.SideWidth() : 0
+      const right = desktop ? ROW_INSET + (side > 0 ? side + ROW_GAP : 0) : 0
+      const left = desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
       const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
       const version = [key, name, current, directory, busy, compact, left, right, writable,
@@ -312,7 +323,7 @@ export default plugin.defineWindow((ctx) => {
         const row = { w: "full", align: "center", gap: 6 } as const
         const bar = ui.frame({
           direction: "col", w: "full", maxW: childSlot ? undefined : 720, gap: 6, px: compact ? 6 : 12, py: 8,
-          fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 12,
+          fill: "bg-base", radius: 10, shadow: "raised",
         }, [
           ui.row(row, [
             ...compact ? [] : [ui.badge({ text: name, variant: "accent", maxW: 150 })],
