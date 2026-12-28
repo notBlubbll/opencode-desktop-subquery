@@ -9,8 +9,8 @@ const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.M
 function setup(options = {}, editors = [], hotState, settings = new Map([["bottom-toolbar",false]])) {
   let editorIndex = 0
   const ui = { frame: (style, rows = []) => Object.assign(rows, {style}), row: (style, items) => Object.assign(items,{style}),
-    field: x => x, button: x => x, badge: x => x, select:x=>x,
-    col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
+    field: x => x, button: x => x, iconButton: x => x, badge: x => x, select:x=>x,
+    col:(style,items)=>({style,items}), virtualList:x=>x, text:(text,style)=>({text,...style}), icon:(icon,style)=>({icon,...style}) }
   const h = {
     now: 0, toasts: [],
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
@@ -38,12 +38,20 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
     Sessions: { Routed: () => h.session, Open: () => [h.session], RoutedChanged: {Connect: fn=>h.routeChanged=fn},
       Changed: {Connect: fn=>h.sessionChanged=fn} },
     Popover: { Open: spec=>h.open=spec, Close: ()=>h.open=null },
-    Server: { IsLive: () => h.live, CanWrite: () => true, RequestAsync: async (...args) => {
+    Servers: { Endpoint: key => ({sameMachine:key==="local"}) },
+    Workspace: { PickFileAsync: async spec => { h.fileDialog = spec; return h.pick?.() } },
+    Dialog: {
+      PromptAsync: async spec => { h.prompt = spec; return h.answer },
+      SelectAsync: async spec => { h.select = spec; return h.selected },
+      ConfirmAsync: async spec => { h.confirm = spec; return h.approve?.() },
+    },
+    Server: { IsLive: () => h.live, CanWrite: () => true, EncodeUri:encodeURIComponent, RequestAsync: async (...args) => {
       if (args[1] === "/api/model") return {ok:true,json:{data:[
         {providerID:"first",id:"org/example",variants:[{id:"low"},{id:"high"}]},
         {providerID:"second",id:"org/next",variants:[{id:"max"}]},
       ]}}
       h.calls.push(args)
+      if (args[1].startsWith("/api/fs/find?")) return {ok:h.ok,json:{data:h.results}}
       if (args[1] === "/api/agent") return {ok:true,json:{data:[
         {id:"build",name:"Build",mode:"primary"},
         {id:"title",mode:"subagent",hidden:true},
@@ -57,7 +65,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
       if (args[1].endsWith("/model") && h.updateModel) return h.updateModel()
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
-    Menu: { OpenAsync: async spec => { h.menu = spec; return h.choice } },
+    Menu: { OpenAsync: async spec => { h.menu = spec; return h.choices?.shift() ?? h.choice } },
     Models: { Get: () => ({}), List: () => [{providerId:"second",modelId:"org/next"}, {providerId:"first",modelId:"org/example"}] },
     Toast: { Show(spec) {
       h.toasts.push(spec)
@@ -75,7 +83,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
       const i = editorIndex++
       editors[i] ??= ""
       let changed, key
-      return { Text: () => editors[i], SetText(v) { editors[i] = v; changed?.(v) }, Version: () => 1, Focus() {},
+      return { Text: () => editors[i], SetText(v) { editors[i] = v; changed?.(v) }, Version: () => 1, Focus() {}, Focused:()=>true,
         Changed: {Connect: fn=>changed=fn}, KeyPressed: {Connect: fn=>key=fn}, press: k=>key(k) }
     },
   }
@@ -87,6 +95,12 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
   h.toolbar = () => h.bar().find(x=>x.style.key==="toolbar")
   h.input = () => h.bar().find(x=>x.style.key==="input")
+  h.files = () => h.bar().find(x=>x.style.key==="files") ?? []
+  h.plus = async (...choices) => {
+    h.choices = choices
+    h.toolbar()[0].onPress()
+    await h.done
+  }
   h.button = label => {
     const row = h.input(), toolbar = h.toolbar()
     const actions = [...row,...toolbar].find(x=>x?.style?.key==="delivery")
@@ -111,16 +125,26 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
   h["toggle-bottom-toolbar"]()
   const [input,toolbar] = h.bar()
   assert.equal(input[0].multiline,true)
+  assert.equal(input[0].minRows,1)
+  assert.match(input[0].placeholder,/@ for context/)
   assert.equal(input[0].maxH,180)
-  assert.equal(input.length,1)
-  assert.deepEqual(toolbar.at(-1).map(x=>x.key),["queue","send"])
+  assert.equal(input.style.clip,true)
+  assert.equal(input.slice(1).filter(x=>x.style.pin && x.style.fill==="bg-base").length,4)
+  assert.deepEqual(toolbar.at(-1).map(x=>x.key ?? x.style.key),["queue","send"])
   assert.deepEqual([toolbar.style.h,toolbar.style.px,toolbar.style.gap],[44,8,2])
   assert.equal(toolbar[0].icon,"plus")
-  assert.equal(toolbar[0].label,"Session commands")
+  assert.deepEqual([toolbar[0].variant,toolbar[0].mr],["ghost-muted",2])
+  assert.equal(toolbar[0].label,"Add to prompt")
   assert.equal(toolbar[1].style.key,"subquery-agents")
+  assert.deepEqual([toolbar[1].style.pl,toolbar[1].style.pr,toolbar[1][1].size],[11,7,16])
+  assert.equal(toolbar[1][0].color,"text-base")
   assert.equal(toolbar[2].style.key,"subquery-models")
+  assert.deepEqual(toolbar[2].slice(0,3).map(x=>[x.text,x.color]),[
+    ["second","text-weak"],["/","icon-weaker"],["org/next","text-strong"],
+  ])
+  assert.equal(toolbar[2].style.label,"second / org/next")
   h.width = 410
-  assert.equal(h.input().length,1)
+  assert.equal(h.input().filter(x=>x.multiline).length,1)
   assert.equal(h.toolbar().at(-1).style.direction,"row")
   assert.deepEqual(h.calls,[])
   const reload = setup({},editors,h.save(),settings)
@@ -143,11 +167,17 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
 test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends normally", async () => {
   const h = setup({},[],undefined,new Map())
   const actions = () => h.toolbar().at(-1)
-  const arrow = () => actions().at(-1)
+  const arrow = () => actions().at(-1).style ?? actions().at(-1)
   assert.equal(h.bar()[0].style.key,"input")
-  assert.equal(arrow().icon,"arrow-up")
+  assert.equal(actions().at(-1)[0].icon,"arrow-up")
+  assert.deepEqual([arrow().center,arrow().w,arrow().h],[true,28,28])
+  assert.equal(arrow().fill,"surface-inverse")
+  assert.equal(arrow().opacity,0.4)
+  assert.equal(actions().at(-1)[0].color,"bg-base")
   assert.equal(arrow().disabled,true)
   h.field().editor.SetText("follow up")
+  assert.equal(arrow().opacity,1)
+  assert.equal(arrow().fill,"surface-inverse")
   arrow().onPress()
   assert.equal(arrow().text,"Force?")
   assert.deepEqual(h.calls,[])
@@ -175,6 +205,136 @@ test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends norm
   await h.done
   assert.deepEqual(h.calls.slice(4).map(x=>x[1]),["/api/session/ses_a/model","/api/session/ses_a/prompt"])
   assert.deepEqual(h.calls.at(-1)[2],{text:"idle",delivery:"steer"})
+})
+
+test("plus offers Desktop actions; commands keep arguments and accept file attachments", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.session.serverId = "local"
+  h.field().editor.SetText("my branch")
+  await h.plus()
+  assert.deepEqual(h.menu.items.map(x=>x.title ?? x.kind),[
+    "Images and files","separator","Commands","Context","Shell command",
+  ])
+  assert.deepEqual(h.calls,[])
+  h.pick = () => ["C:\\work\\a #1.png","C:\\work\\a #1.png","C:\\work\\notes.txt"]
+  await h.plus("files")
+  assert.equal(h.fileDialog.multiple,true)
+  assert.equal(h.files().length,2)
+  h.files()[1].style.onPress()
+  await h.plus("commands","review")
+  assert.equal(h.field().editor.Text(),"/review my branch")
+  h.button("Queue").onPress()
+  await h.done
+  assert.deepEqual(h.calls.at(-1),["POST","/api/session/ses_a/command",{
+    name:"review",text:"my branch",delivery:"steer",files:[{uri:"file:///C:/work/a%20%231.png",name:"a #1.png"}],
+  },{server:"local"}])
+  assert.equal(h.files().length,0)
+})
+
+test("file-only drafts survive failed sends and reload, stay isolated, and disarm Force on removal", async () => {
+  const settings = new Map(), editors = []
+  const h = setup({},editors,undefined,settings)
+  h.session.serverId = "local"
+  h.pick = () => ["/work/café.png"]
+  assert.ok(h.field().keys.includes("Mod+U"))
+  h.field().editor.press("Mod+U")
+  await h.done
+  h.bar().style.onFileDrop({paths:["/work/notes.txt"]})
+  h.toolbar().at(-1).at(-1).style.onPress()
+  assert.ok(h.button("Force?"))
+  h.files()[1].style.onPress()
+  assert.equal(h.button("Force?"),undefined)
+  h.ok = false
+  h.button("Queue").onPress()
+  await h.done
+  assert.equal(h.files().length,1)
+  const reload = setup({},editors,h.save(),settings)
+  assert.equal(reload.files().length,0)
+  reload.session.serverId = "local"
+  reload.field().editor.SetText("/compact")
+  reload.field().onSubmit()
+  assert.deepEqual(reload.calls,[])
+  reload.field().editor.SetText("")
+  reload.field().onSubmit()
+  await reload.done
+  assert.deepEqual(reload.calls[0][2],{text:"",delivery:"steer",files:[
+    {name:"café.png",uri:"file:///work/caf%C3%A9.png"},
+  ]})
+  assert.equal(reload.files().length,0)
+})
+
+test("Context searches the session project and remote tabs never send local paths", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.bar().style.onFileDrop({paths:["C:\\local\\photo.jpg"]})
+  assert.equal(h.files().length,0)
+  h.answer = "bar #1"
+  h.selected = "test/bar #1.ts"
+  h.results = [{type:"file",path:h.selected},{type:"directory",path:"test"}]
+  await h.plus("files")
+  assert.equal(h.fileDialog,undefined)
+  assert.deepEqual(h.calls[0],["GET","/api/fs/find?type=file&limit=100&query=bar%20%231",undefined,
+    {server:"remote",directory:"/project"}])
+  assert.equal(h.select.options.length,1)
+  await h.plus("context")
+  assert.equal(h.files().length,1)
+  h.field().editor.SetText("check this")
+  h.toolbar().at(-1).at(-1).style.onPress()
+  h.button("Force?").onPress()
+  await h.done
+  assert.deepEqual(h.calls.at(-1)[2],{text:"check this",delivery:"steer",resume:true,
+    files:[{uri:"file:///project/test/bar%20%231.ts",name:h.selected.slice(5)}]})
+})
+
+test("standalone @ searches context and ! asks for confirmation without running draft text", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.answer = "test"
+  h.selected = "test.ts"
+  h.results = [{type:"file",path:h.selected}]
+  h.field().editor.SetText("email@")
+  assert.equal(h.prompt,undefined)
+  h.field().editor.SetText("consider @")
+  await h.done
+  assert.equal(h.prompt.title,"Context")
+  assert.equal(h.field().editor.Text(),"consider ")
+  assert.equal(h.files().length,1)
+  h.field().editor.SetText("!")
+  await h.done
+  assert.equal(h.prompt.title,"Shell command")
+  assert.equal(h.calls.filter(x=>x[0]==="POST").length,0)
+  assert.equal(h.files().length,1)
+})
+
+test("shell requires separate confirmation and leaves the draft and staged model alone", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.field().editor.SetText("/model first/org/example#low")
+  h.field().onSubmit()
+  h.field().editor.SetText("pending")
+  h.answer = "git status"
+  h.approve = () => false
+  await h.plus("shell")
+  assert.match(h.confirm.body,/remote.*\/project\n\ngit status/)
+  assert.deepEqual(h.calls,[])
+  h.approve = () => true
+  await h.plus("shell")
+  assert.deepEqual(h.calls,[["POST","/api/session/ses_a/shell",{command:"git status"},{server:"remote"}]])
+  assert.equal(h.field().editor.Text(),"pending")
+  assert.ok(h.button("Next ×"))
+  h.approve = () => { h.session = {...h.session,id:"other"}; return true }
+  await h.plus("shell")
+  assert.equal(h.calls.length,1)
+})
+
+test("cancelled and stale file pickers leave both drafts unchanged", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.session.serverId = "local"
+  await h.plus("files")
+  assert.equal(h.files().length,0)
+  h.pick = () => { h.session = {...h.session,id:"other"}; return ["C:\\work\\photo.jpg"] }
+  await h.plus("files")
+  assert.equal(h.files().length,0)
+  h.session.id = "ses_a"
+  assert.equal(h.files().length,0)
+  assert.deepEqual(h.calls,[])
 })
 
 test("agent dropdown uses live project IDs and keeps the model and unsent message", async () => {

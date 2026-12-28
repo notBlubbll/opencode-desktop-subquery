@@ -25,10 +25,28 @@ function entryRef(item: ModelEntry) {
 
 type PickerRow = { heading: string } | { item: ModelEntry; recent: boolean; variant: string }
 
+type Attachment = { uri: string; name: string; path: string }
+
+// OpenCode reads file: URLs on the session's server. Encode each component
+// separately so drive letters, slashes, spaces and literal # characters survive.
+function attachment(path: string, server: ServerService): Attachment | undefined {
+  const normalized = path.replace(/\\/g, "/").replace(/^\/\/\?\/([A-Za-z]:\/)/, "$1")
+  const drive = /^[A-Za-z]:\//.test(normalized)
+  if ((!drive && !/^\/[^/]/.test(normalized)) || normalized.includes("\0")) return
+  const parts = normalized.split("/")
+  const name = parts[parts.length - 1]
+  if (!name || parts.some(p => p === ".." || p === ".")) return
+  const encoded = parts.map((p, i) => drive && i === 0 ? p : server.EncodeUri(p)).join("/")
+  return { path, name, uri: (drive ? "file:///" : "file://") + encoded }
+}
+
 type Draft = {
   message: Editor
   pending: boolean
   nextModel?: string
+  files: Attachment[]
+  pickFiles?: () => void
+  shortcut?: (text: string) => void
 }
 
 type AgentEntry = {
@@ -65,8 +83,11 @@ function parseModel(value: string) {
 export default plugin.defineWindow((ctx) => {
   const sessions = ctx.GetService("Sessions")
   const server = ctx.GetService("Server")
+  const servers = ctx.GetService("Servers")
   const models = ctx.GetService("Models")
   const menu = ctx.GetService("Menu")
+  const dialog = ctx.GetService("Dialog")
+  const workspace = ctx.GetService("Workspace")
   const layout = ctx.GetService("Layout")
   const configured = ctx.options.sidebarWidth
   const initialWidth = typeof configured === "number" && configured >= 0 && configured <= 640
@@ -110,23 +131,30 @@ export default plugin.defineWindow((ctx) => {
 
   function messageEditor(key: string) {
     const editor = ctx.CreateEditor()
-    editor.Changed.Connect(() => { if (armed?.key === key) disarm() })
-    editor.KeyPressed.Connect(k => { if (k === "Escape" && armed?.key === key) disarm() })
+    editor.Changed.Connect(text => {
+      if (armed?.key === key) disarm()
+      if ((text === "!" || /(?:^|\s)@$/.test(text)) && editor.Focused()) drafts.get(key)?.shortcut?.(text)
+    })
+    editor.KeyPressed.Connect(k => {
+      if (k === "Escape" && armed?.key === key) disarm()
+      if (k === "Mod+U") drafts.get(key)?.pickFiles?.()
+    })
     return editor
   }
 
   // Desktop retains native editors by creation index across reloads. Slot 0
   // is the search field. Restore the owners of the subsequent slots in order
   // before the first render, even when a different tab is now active.
-  ctx.BindHotState<{ messageOwnersV1: string[]; selections?: (string | null)[] }>(
+  ctx.BindHotState<{ messageOwnersV1: string[]; selections?: (string | null)[]; files?: Attachment[][] }>(
     () => ({
       messageOwnersV1: Array.from(drafts.keys()),
       selections: Array.from(drafts.values(), d => d.nextModel ?? null),
+      files: Array.from(drafts.values(), d => d.files),
     }),
     state => {
       state?.messageOwnersV1?.forEach((key, index) => {
         drafts.set(key, { message: messageEditor(key), pending: false,
-          nextModel: state.selections?.[index] ?? undefined })
+          nextModel: state.selections?.[index] ?? undefined, files: state.files?.[index] ?? [] })
       })
     },
   )
@@ -138,7 +166,7 @@ export default plugin.defineWindow((ctx) => {
     // An initial value passed to CreateEditor won't overwrite a reused slot.
     // Older builds stored model IDs here. Never adopt text of unknown origin.
     if (message.Text() !== "") message.SetText("")
-    const draft = { message, pending: false }
+    const draft = { message, pending: false, files: [] }
     drafts.set(key, draft)
     return draft
   }
@@ -357,7 +385,9 @@ export default plugin.defineWindow((ctx) => {
       const ref = selection.split("#")[0]
       const selected = parseModel(selection)
       const info = selected ? models.Get(selected.providerID, selected.id) : null
-      const modelTitle = selected ? `${info?.providerName || selected.providerID} / ${info?.modelName || selected.id}` : "Choose model"
+      const providerTitle = info?.providerName || selected?.providerID
+      const modelLabel = info?.modelName || selected?.id || "Choose model"
+      const modelTitle = providerTitle ? `${providerTitle} / ${modelLabel}` : modelLabel
       const name = agent || (parentId ? "subagent" : "session")
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
@@ -439,8 +469,83 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
+      function addFiles(paths: string[]) {
+        if (!active()) return
+        let invalid = false
+        for (const path of paths) {
+          const file = attachment(path, server)
+          if (!file) { invalid = true; continue }
+          if (!draft.files.some(other => other.uri === file.uri)) draft.files.push(file)
+        }
+        if (invalid) popup("Some paths could not be attached", "error")
+        message.Focus()
+        changed.Fire()
+      }
+
+      async function pickContext(triggerText?: string) {
+        const query = await dialog.PromptAsync({ title: "Context", placeholder: "Search project files by name",
+          confirmLabel: "Search" })
+        if (!query?.trim() || !active()) return
+        const result = await server.RequestAsync<{data: {path: string; type: string}[]}>("GET",
+          `/api/fs/find?type=file&limit=100&query=${server.EncodeUri(query.trim())}`, undefined,
+          { server: serverId, directory })
+        if (!active()) return
+        if (!result.ok) { popup("Could not search project files", "error"); return }
+        const paths = (result.json?.data ?? []).filter(entry => entry.type === "file").map(entry => entry.path)
+        if (!paths.length) { popup("No matching project files"); return }
+        const path = await dialog.SelectAsync({ title: "Attach project context", placeholder: "Filter results",
+          options: paths.map(value => ({ value, label: value })) })
+        if (path && paths.includes(path) && active()) {
+          addFiles([`${directory.replace(/[\\/]$/, "")}/${path}`])
+          if (triggerText && message.Text() === triggerText) message.SetText(triggerText.slice(0, -1))
+        }
+      }
+
+      function localFiles() {
+        return servers.Endpoint(serverId)?.sameMachine === true
+      }
+
+      async function pickFiles() {
+        // A file: URI is resolved on the session's server, never transfer local paths to a remote.
+        if (!localFiles()) return pickContext()
+        const paths = await workspace.PickFileAsync({ title: "Images and files", multiple: true })
+        if (paths?.length && active() && localFiles()) addFiles(paths)
+      }
+      draft.pickFiles = () => run(pickFiles)
+
+      async function shellCommand(triggerText?: string) {
+        const command = await dialog.PromptAsync({ title: "Shell command", body: directory,
+          placeholder: "Enter a command", confirmLabel: "Review" })
+        if (!command?.trim() || !active()) return
+        const confirmed = await dialog.ConfirmAsync({ title: "Run shell command?",
+          body: `${serverId} · ${directory}\n\n${command}`, confirmLabel: "Run", destructive: true })
+        if (!confirmed || !active()) return
+        if (await post("shell", { command })) {
+          if (triggerText && message.Text() === triggerText) message.SetText("")
+          popup("Shell command submitted", "success")
+        }
+      }
+      draft.shortcut = bottom ? text => run(() => text === "!" ? shellCommand(text) : pickContext(text)) : undefined
+
       function pickCommand() {
         run(async () => {
+          if (bottom) {
+            const action = await menu.OpenAsync({
+              anchorKey: "subquery-commands", side: "top", align: "start", minWidth: 200, label: "Add to prompt",
+              items: [
+                { id: "files", title: "Images and files", keys: "mod+u" },
+                { kind: "separator" },
+                { id: "commands", title: "Commands", keys: "/" },
+                { id: "context", title: "Context", keys: "@" },
+                { id: "shell", title: "Shell command", keys: "!" },
+              ],
+            })
+            if (!active()) return
+            if (action === "files") return pickFiles()
+            if (action === "context") return pickContext()
+            if (action === "shell") return shellCommand()
+            if (action !== "commands") return
+          }
           const result = await server.RequestAsync<{data: {name: string}[]}>(
             "GET", "/api/command", undefined, { server: serverId, directory })
           if (!active()) return
@@ -460,7 +565,7 @@ export default plugin.defineWindow((ctx) => {
               pickModel()
               return
             }
-            if (choice === "compact" && message.Text().trim()) {
+            if (choice === "compact" && (message.Text().trim() || draft.files.length)) {
               popup("Clear the draft before selecting /compact")
               return
             }
@@ -504,7 +609,7 @@ export default plugin.defineWindow((ctx) => {
 
       function send(mode: "steer" | "force") {
         const text = message.Text()
-        if (!text.trim() || draft.pending || !active()) return
+        if ((!text.trim() && !draft.files.length) || draft.pending || !active()) return
         if (mode !== "force") disarm()
         if (mode === "force" && (!busy || !sessions.Routed()?.busy)) return
         if (mode !== "steer" && /^\/model(?:\s|$)/.test(text)) return
@@ -519,6 +624,10 @@ export default plugin.defineWindow((ctx) => {
         let path: string
         let body: object
         if (command?.[1] === "compact") {
+          if (draft.files.length) {
+            popup("Remove attachments before using /compact")
+            return
+          }
           if (text.trimEnd() !== "/compact") {
             popup("/compact takes no arguments")
             return
@@ -533,6 +642,7 @@ export default plugin.defineWindow((ctx) => {
           body = { text: text.startsWith("//") ? text.slice(1) : text, delivery,
             ...(mode === "force" ? { resume: true } : {}) }
         }
+        if (draft.files.length) body = { ...body, files: draft.files.map(({ uri, name }) => ({ uri, name })) }
         if (mode === "force" && !confirmForce(key, text)) return
         const nextModel = path === "compact" ? undefined : draft.nextModel
         const before = modelName(sessions.Routed()!)
@@ -561,6 +671,7 @@ export default plugin.defineWindow((ctx) => {
             history.set(serverId, Array.from(new Set([nextModel, before, ...(history.get(serverId) ?? [])])).slice(0, 8))
           }
           if (!await post(path, body, true)) return
+          draft.files = []
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
           popup(`Sent to ${name}`, "success")
@@ -569,12 +680,14 @@ export default plugin.defineWindow((ctx) => {
 
       return view.Memo("follow-up", version, () => {
         const locked = !writable || draft.pending
-        const disabled = locked || !message.Text().trim()
+        const disabled = locked || (!message.Text().trim() && !draft.files.length)
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
         const confirming = armed?.key === key && busy && !disabled && !modelCommand
-        const commands = ui.button({ key: "subquery-commands", text: bottom ? undefined : "/",
-          icon: bottom ? "plus" : undefined, label: "Session commands", help: "Choose a command",
-          variant: bottom ? "ghost" : "outline", disabled: locked, onPress: view.Handler(pickCommand) })
+        const trigger = { key: "subquery-commands", disabled: locked, onPress: view.Handler(pickCommand) }
+        const commands = bottom
+          ? ui.iconButton({ ...trigger, icon: "plus", variant: "ghost-muted", mr: 2, menuTrigger: true,
+              label: "Add to prompt", help: "Files, commands and context" })
+          : ui.button({ ...trigger, text: "/", label: "Session commands", variant: "outline" })
         const forceSend = busy && !modelCommand
         const confirmHelp = "Click again to interrupt and send. Esc cancels."
         const forceHelp = "Click twice within 3 seconds to interrupt and send"
@@ -585,12 +698,17 @@ export default plugin.defineWindow((ctx) => {
           ...(forceSend ? [ui.button({ key: "queue", text: "Queue", size: "small",
             variant: "outline", disabled, help: "Steer before the next model call without interrupting",
             onPress: view.Handler(() => send("steer")) })] : []),
-          ui.button({ key: "send", w: confirming ? 68 : 28, h: 28, px: 0,
-            icon: confirming ? undefined : "arrow-up", text: confirming ? "Force?" : undefined,
-            label: confirming ? "Confirm force send" : forceSend ? "Force send" : "Send",
-            variant: confirming ? "danger" : "primary", disabled,
-            help: confirming ? confirmHelp : forceSend ? forceHelp : modelCommand ? "Select model for the next send" : "Send",
-            onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }),
+          confirming ? ui.button({ key: "send", w: 68, h: 28, text: "Force?", variant: "danger",
+            label: "Confirm force send", help: confirmHelp, onPress: view.Handler(() => send("force")) })
+          // ui.button reserves a gap after a leading icon even without a label.
+          : ui.frame({ key: "send", role: "button", focusable: !disabled, center: true, w: 28, h: 28,
+            shrink: false, radius: 6, fill: "surface-inverse", shadow: "raised",
+            hover: disabled ? undefined : "text-strong", opacity: disabled ? 0.4 : 1,
+            label: forceSend ? "Force send" : "Send", disabled,
+            help: forceSend ? forceHelp : modelCommand ? "Select model for the next send" : "Send",
+            onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }, [
+              ui.icon("arrow-up", { size: 16, color: "bg-base" }),
+            ]),
         ]) : ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
           ui.button({ key: "steer", w: "full", grow: 1, size: "small", icon: "arrow-up", text: "Steer",
             variant: "primary", disabled,
@@ -603,27 +721,34 @@ export default plugin.defineWindow((ctx) => {
             onPress: view.Handler(() => send("force")) }),
         ])
         // Desktop 2.6.7: session-view/src/composer/view.rs, toolbar_frame.
-        // Desktop omits the composer on child tabs, so use the plugin's editor.
+        // add_menu::trigger and opencode-pickers/src/chrome.rs::ghost_with.
+        const chevron = () => ui.icon("chevron-down", { size: bottom ? 16 : 12, color: bottom ? "icon-weak" : "icon-base" })
         const toolbar = ui.row({ key: "toolbar", w: "full", align: "center",
           h: bottom ? 44 : undefined, px: bottom ? 8 : 0, gap: bottom ? 2 : 6 }, [
             ...(bottom ? [commands] : []),
             ui.frame({ key: "subquery-agents", direction: "row", align: "center",
-              h: 28, maxW: compact ? 116 : 180, shrink: bottom, minW: 0, px: 6, gap: 4, radius: 6,
+              h: 28, maxW: compact ? 116 : 180, shrink: bottom, minW: 0,
+              pl: bottom ? 11 : 6, pr: bottom ? 7 : 6, gap: 4, radius: 6,
               fill: bottom ? undefined : "surface-2", hover: "surface-hover", press: "surface-press",
               label: `Switch agent: ${name}`, help: `Switch agent (${name})`,
               focusable: true, disabled: locked, onPress: view.Handler(pickAgent) }, [
               ui.text(bottom ? name.charAt(0).toUpperCase() + name.slice(1) : name,
-                { size: 13, weight: "medium", color: "text-strong", truncate: true,
-                minW: 0, shrink: true }),
-              ui.icon("chevron-down", { size: 12, color: "icon-base" }),
+                { size: 13, weight: "medium", color: bottom ? "text-base" : "text-strong", truncate: true,
+                 minW: 0, shrink: true }),
+              chevron(),
             ]),
-            ui.frame({ key: "subquery-models", direction: "row", h: 28, gap: 6, px: 10,
+            ui.frame({ key: "subquery-models", direction: "row", h: 28, gap: bottom ? 4 : 6,
+              pl: bottom ? 11 : 10, pr: bottom ? 7 : 10,
               align: "center", shrink: true, minW: 0, disabled: locked, radius: 6, label: modelTitle,
               hover: "surface-hover", press: "surface-press", focusable: true,
               onPress: view.Handler(pickModel) }, [
-              ui.text(modelTitle, { size: 13, color: "text-base", shrink: true, minW: 0, truncate: true }),
+              ...(providerTitle ? [
+                ui.text(providerTitle, { size: 13, color: "text-weak", shrink: true, minW: 0, truncate: true }),
+                ui.text("/", { size: 13, color: "icon-weaker", mx: 1 }),
+              ] : []),
+              ui.text(modelLabel, { size: 13, color: "text-strong", shrink: true, minW: 0, truncate: true }),
               !!selected?.variant && !(bottom && compact) && ui.text(effortLabel(selected.variant), { color: "text-weak", size: 13 }),
-              ui.icon("chevron-down", { size: 12 }),
+              chevron(),
             ]),
             !!draft.nextModel && ui.button({
               key: "clear-model", text: "Next ×", size: "small", variant: "outline", disabled: locked,
@@ -634,25 +759,53 @@ export default plugin.defineWindow((ctx) => {
             }),
             ...(bottom ? [ui.frame({ grow: 1, minW: 0 }), actions] : []),
         ])
-        // The editor sets the row height. Stretch the two actions together
-        // to its edges, keeping the slash button centered independently.
+        const files = draft.files.length ? [ui.frame({ key: "files", direction: "row", w: "full",
+          px: bottom ? 10 : 0, gap: 4, scrollX: true, pb: 4 }, draft.files.map(file =>
+          ui.frame({ key: file.uri, direction: "row", align: "center", maxW: 208, gap: 5, h: 26,
+            px: 7, fill: "surface-2", hover: "surface-hover", radius: 6, role: "button", focusable: true,
+            disabled: locked, label: `Remove ${file.name}`, help: `Remove ${file.path}`,
+            onPress: view.Handler(() => {
+              if (!active() || draft.pending) return
+              disarm()
+              draft.files = draft.files.filter(item => item !== file)
+              changed.Fire()
+            }) }, [
+              ui.icon("file-document", { size: 14 }),
+              ui.text(file.name, { size: 12, truncate: true, shrink: true, minW: 0 }),
+              ui.icon("close", { size: 12 }),
+            ])))] : []
+        // Desktop's bare field is single-line. Mask only the native TextArea's
+        // inset ring, keeping the editor, caret and multiline shortcuts intact.
         const input = ui.frame({ key: "input", direction: "row", w: "full", align: "stretch",
-          px: bottom ? 8 : 0, gap: 6 }, [
+          px: bottom ? 8 : 0, mb: bottom ? 6 : 0, gap: 6, clip: bottom }, [
             ...(bottom ? [] : [ui.col({ justify: "center" }, [commands])]),
             ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: bottom ? 180 : 128,
-              keys: confirming ? ["Escape"] : undefined,
+              // Desktop 2.6.7 code_field.rs reads minRows; the SDK omits it.
+              ...(bottom ? { minRows: 1 } : {}),
+              keys: confirming ? ["Escape", "Mod+U"] : ["Mod+U"],
               multiline: true, readOnly: draft.pending,
               placeholder: !writable ? "Server offline or read-only" :
-                bottom ? "Add follow-up, / for commands…" : `Message ${name} or /command · Ctrl+Enter`,
+                bottom ? "Add follow-up, / for commands, @ for context…" : `Message ${name} or /command · Ctrl+Enter`,
               onSubmit: view.Handler(() => send("steer")) }),
-            ...(bottom ? [] : [actions]),
+            ...(bottom ? [
+              ui.frame({ pin: { top: 0, bottom: 0, left: 4 }, w: 8, fill: "bg-base" }),
+              ui.frame({ pin: { top: 0, bottom: 0, right: 4 }, w: 8, fill: "bg-base" }),
+              ui.frame({ pin: { top: 0, left: 0, right: 0 }, h: 4, fill: "bg-base" }),
+              ui.frame({ pin: { bottom: 0, left: 0, right: 0 }, h: 4, fill: "bg-base" }),
+            ] : [actions]),
         ])
         const bar = ui.frame({
           direction: "col", w: "full", maxW: childSlot ? undefined : 720,
           keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
+          onFileDrop: view.Handler(event => {
+            if (!event.paths?.length || !active() || draft.pending) return
+            if (!localFiles()) { popup("Use Context to attach files on a remote server"); return }
+            disarm()
+            addFiles(event.paths)
+          }),
           gap: bottom ? 0 : 6, px: bottom ? 0 : compact ? 6 : 12, pt: 8, pb: bottom ? 0 : 8,
           fill: "bg-base", radius: 10, shadow: "raised",
-        }, bottom ? [input, toolbar] : [toolbar, input])
+        }, bottom ? [...files, input, toolbar] : [toolbar, ...files, input])
         if (!childSlot) return bar
         return ui.frame({
           direction: "col", w: "full", align: "center",

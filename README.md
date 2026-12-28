@@ -16,21 +16,29 @@ Desktop loads the TypeScript directly. No build, external service, or API key is
 
 ## Use
 
-The default toolbar sits below the message field. **+** opens session commands.
+The default toolbar sits below the multiline message field. Click **+** to open the following menu:
+
+- **Images and files** opens the local file picker. You can also press **Ctrl+U** (**Cmd+U** on macOS) or drop files onto the bar. On remote sessions the picker searches the server's project files instead. Click an attachment to remove it.
+- **Commands** lists session commands. You can also type `/review branch-name` or another command directly. Picking a command keeps existing text as arguments. Use `//review` to send literal `/review` text.
+- **Context** searches project files by name. Select a result to attach it. Typing a standalone `@` at the end of the draft opens the same search.
+- **Shell command** opens a separate prompt. Review the command, server and directory before clicking **Run**. Typing `!` in an empty field opens the prompt. Shell commands leave your draft, files and model selection intact.
+
+Attachments are file references. OpenCode reads the files on the session's server when you send a message or named command. Failed sends keep the attachments with the draft.
+
+### Sending
 
 - **Queue** steers a running agent before its next model call without interrupting the current work. It uses OpenCode's `steer` delivery mode.
 - **↑ Send** sends immediately when idle. While the agent is busy, click the arrow and then **Force?** within three seconds to interrupt and send.
 - **Ctrl+Enter** (**Cmd+Enter** on macOS) always steers without interrupting. Enter inserts a newline.
 
-Run **Subquery: Toggle bottom toolbar** from the command palette to switch to the stacked layout shown above. **↑ Steer** handles ordinary sends and **Force** handles interruptions. Subquery remembers your choice.
+Run **Subquery: Toggle bottom toolbar** from the command palette to switch to the stacked layout shown above. **↑ Steer** handles ordinary sends, **Force** handles interruptions and **/** opens the command list directly. Subquery remembers your choice.
 
 OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/src/shell/view/composer/dock.rs#L664-L681). The bottom toolbar follows [Desktop's composer layout](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/crates/session-view/src/composer/view.rs#L315-L405) using the plugin API's native multiline field. Desktop's full composer, including its attachment tray and inline mentions, cannot be mounted by a plugin.
 
 Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
 - **Force** requires two clicks. The first turns the button red and changes it to **Force?**. Click again within three seconds to interrupt the current run, including running tools. Press Esc, edit the draft, or switch tabs to cancel confirmation. Once confirmed, Force waits up to 30 seconds for the original session to stop, then resumes it with your message as steering input. If OpenCode cannot confirm the stop, the draft and pending model stay in the bar. If delivery fails after the stop, the session may remain idle and the draft stays available.
-- Click **+** (**/** in the stacked layout) to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.
-- **`/compact`** requests a summary of the session history. It accepts no arguments.
+- **`/compact`** requests a summary of the session history. It accepts no arguments or attachments.
 - **Click the agent name** to switch the active session to another agent, such as `research-worker`. The dropdown loads the project's agents each time it opens, checks the current agent, and shows subagents first on child tabs. Hidden agents and `.opencode-findings/` entries are excluded. The switch takes effect at the next model call without sending your draft or changing global configuration.
 - **Click the model name** or use **`/model`** to open the searchable picker. Recent shows the active model, previous Subquery choices, and models from open tabs on this server. Other models are grouped by provider. Select a row or press Enter to use the first match.
 - **Reasoning:** the row along the bottom shows the selected model's supported levels. Click a level to select it or click the highlighted level again to use the default. Reopen the picker to adjust a newly selected model.
