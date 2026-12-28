@@ -403,6 +403,8 @@ export default plugin.defineWindow((ctx) => {
       function send(mode: "steer" | "queue" | "force") {
         const text = message.Text()
         if (!text.trim() || draft.pending || !active()) return
+        if (mode === "force" && (!busy || !sessions.Routed()?.busy)) return
+        if (mode !== "steer" && /^\/model(?:\s|$)/.test(text)) return
         if (text.trimEnd() === "/model") {
           message.SetText("")
           pickModel()
@@ -429,7 +431,7 @@ export default plugin.defineWindow((ctx) => {
         }
         run(async () => {
           if (mode === "force") {
-            if (!active()) return
+            if (!active() || !sessions.Routed()?.busy) return
             const stop = await server.RequestAsync("POST", `/api/session/${id}/interrupt?resume=false`,
               undefined, { server: serverId })
             if (!stop.ok) {
@@ -447,7 +449,6 @@ export default plugin.defineWindow((ctx) => {
         const locked = !writable || draft.pending
         const disabled = locked || !message.Text().trim()
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
-        const stacked = busy && !modelCommand
         const row = { w: "full", align: "center", gap: 6 } as const
         const composer = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, [
           ui.row(row, [
@@ -475,17 +476,17 @@ export default plugin.defineWindow((ctx) => {
           gap: 8, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
         }, [
           composer,
-          ui.col({ w: 68, gap: 4 }, stacked ? [
-            ui.button({ w: "full", h: 26, size: "small", text: "Queue", variant: "outline", disabled,
+          ui.frame({ key: "delivery", direction: "col", w: 68, minW: 68, gap: 4 }, [
+            ui.button({ w: "full", h: 26, size: "small", text: "Queue", variant: "outline",
+              disabled: disabled || modelCommand,
               onPress: view.Handler(() => send("queue")) }),
             ui.button({ w: "full", h: 26, size: "small", text: "Steer", variant: "primary", disabled,
+              help: modelCommand ? "Apply model command" : busy ? "Send before the next model call" : "Send and resume this session",
               onPress: view.Handler(() => send("steer")) }),
-            ui.button({ w: "full", h: 26, size: "small", text: "Force", variant: "danger", disabled,
-              help: "Interrupt the current run, then send this message immediately",
+            ui.button({ w: "full", h: 26, size: "small", text: "Force", variant: "danger",
+              disabled: disabled || !busy || modelCommand,
+              help: busy ? "Interrupt the current run, then send this message immediately" : "No running task to interrupt",
               onPress: view.Handler(() => send("force")) }),
-          ] : [
-            ui.button({ w: "full", text: modelCommand ? "Model" : "Send", variant: "primary", disabled,
-              onPress: view.Handler(() => send("steer")) }),
           ]),
         ])
         if (!childSlot) return bar

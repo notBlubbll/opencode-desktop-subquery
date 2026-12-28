@@ -51,7 +51,7 @@ function setup(options = {}, editors = [], hotState) {
   h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
-  h.button = label => [...h.bar()[1].items,...h.bar()[0].items[1]].find(x=>x.text===label)
+  h.button = label => [...h.bar()[1],...h.bar()[0].items[1]].find(x=>x.text===label)
   h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
   h.field = () => h.bar()[0].items[1].find(x=>x.multiline)
   h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
@@ -59,14 +59,31 @@ function setup(options = {}, editors = [], hotState) {
   return h
 }
 
-test("busy actions stack vertically; empty drafts and idle sessions cannot force", () => {
+test("the vertical stack stays visible before, during and after a run", async () => {
   const h = setup()
-  assert.deepEqual(h.bar()[1].items.map(x=>x.text),["Queue","Steer","Force"])
+  const checkStack = () => {
+    const stack = h.bar()[1]
+    assert.equal(stack.style.direction,"col")
+    assert.deepEqual(stack.map(x=>x.text),["Queue","Steer","Force"])
+  }
+  checkStack()
   assert.equal(h.button("Force").disabled,true)
   h.button("Force").onPress()
   assert.equal(h.calls.length,0)
+  h.field().editor.SetText("resume")
+  const staleForce = h.button("Force")
   h.session.busy = false
-  assert.deepEqual(h.bar()[1].items.map(x=>x.text),["Send"])
+  checkStack()
+  assert.equal(h.button("Force").disabled,true)
+  staleForce.onPress()
+  h.button("Force").onPress()
+  assert.equal(h.calls.length,0)
+  assert.equal(h.button("Steer").disabled,false)
+  h.button("Steer").onPress()
+  await h.done
+  assert.equal(h.calls[0][2].delivery,"steer")
+  h.session.busy = true
+  checkStack()
 })
 
 test("Force awaits stop, ignores double presses and steers the original session after tab switch", async () => {
@@ -287,7 +304,8 @@ test("short and empty results retain a real width, constrained on narrow windows
 test("model and compact shortcuts use dedicated endpoints", async () => {
   const h = setup()
   h.field().editor.SetText("/model new/org/model")
-  assert.equal(h.button("Queue"),undefined)
+  assert.equal(h.button("Queue").disabled,true)
+  assert.equal(h.button("Force").disabled,true)
   h.field().onSubmit()
   await h.done
   h.field().editor.SetText("/compact")

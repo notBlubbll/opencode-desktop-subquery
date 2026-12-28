@@ -2,6 +2,10 @@
 
 A native OpenCode Desktop plugin for messaging subagents, running session commands, and switching models and reasoning levels. The input sits below the subagent status line and spans the conversation column.
 
+![A completed subagent session showing a follow-up and the subagent's reply in OpenCode Desktop](docs/subquery.png)
+
+*Subquery in a completed session. The current version keeps Queue, Steer, and Force visible in place of the single Send button shown here.*
+
 ## Install
 
 1. Clone this repo and copy the **`gui` folder** to `~/.config/opencode/plugins/subagent-bar` so `plugin.toml` and `init.ts` sit directly inside `subagent-bar`. Alternatively, add the absolute path of the cloned repository to `plugins` in your global `opencode.json`. Use one method only.
@@ -14,7 +18,7 @@ Desktop loads the TypeScript directly. No build, external service, or API key is
 
 OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
-- **Send** or **Ctrl+Enter** (**Cmd+Enter** on macOS) submits the message. Enter inserts a newline. **Steer** delivers before the next model call; **Queue** waits until the current work finishes.
+- **Steer** or **Ctrl+Enter** (**Cmd+Enter** on macOS) resumes an idle session or delivers before the next model call. Enter inserts a newline. **Queue** waits until the current work finishes. All three actions stay stacked on the right, with **Force** disabled when idle.
 - **Force** interrupts a running session and sends your draft as steering input after the stop request succeeds. It targets the original session even if you switch tabs during the interruption. It can stop running tools. An empty field cannot interrupt a session, and Ctrl+Enter always uses ordinary steering. If delivery fails after the stop, the session may remain idle and the draft stays available.
 - Click **/** to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.
 - **`/compact`** requests a summary of the session history. It accepts no arguments.
