@@ -1,6 +1,6 @@
 id = "subagent-bar"
 name = "Subquery"
-version = "1.7.2"
+version = "1.7.3"
 contract = "1.22"
 entry = "init.ts"
 description = "Send messages and commands or change the model in the active session."

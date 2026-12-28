@@ -82,7 +82,7 @@ function setup(options = {}, editors = [], hotState) {
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
   h.button = label => {
     const [composer,actions] = h.bar()
-    return [...actions,...composer.items.flat()].find(x=>x?.text===label)
+    return [...actions,...composer.items.flat()].find(x=>(x?.label ?? x?.text)===label)
   }
   h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
   h.agent = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-agents").style
@@ -130,7 +130,9 @@ test("the vertical stack stays visible before, during and after a run", async ()
   const checkStack = () => {
     const stack = h.bar()[1]
     assert.equal(stack.style.direction,"col")
-    assert.deepEqual(stack.map(x=>x.text),["Queue","Steer","Force"])
+    assert.deepEqual(stack.map(x=>x.label ?? x.text),["Steer","Force"])
+    assert.equal(stack[0].icon,"arrow-up")
+    assert.equal(stack[0].text,undefined)
   }
   checkStack()
   assert.equal(h.button("Force").disabled,true)
@@ -307,19 +309,19 @@ test("regular tabs opt in, drafts are isolated, stale handlers cannot send", () 
   assert.ok(h.button("Steer").disabled)
 })
 
-test("command picker keeps arguments and queue sends exactly once", async () => {
+test("command picker keeps arguments and the up arrow sends exactly once", async () => {
   const h = setup()
   h.field().editor.SetText("one\ntwo")
   h.choice = "review"
   h.button("/").onPress()
   await h.done
   assert.equal(h.field().editor.Text(),"/review one\ntwo")
-  h.button("Queue").onPress()
+  h.button("Steer").onPress()
   h.field().onSubmit()
   await h.done
   assert.deepEqual(h.calls, [
     ["GET","/api/command",undefined,{server:"remote", directory:"/project"}],
-    ["POST","/api/session/ses_a/command",{name:"review",text:"one\ntwo",delivery:"queue"},{server:"remote"}],
+    ["POST","/api/session/ses_a/command",{name:"review",text:"one\ntwo",delivery:"steer"},{server:"remote"}],
   ])
   assert.equal(h.field().editor.Text(),"")
 })
@@ -336,7 +338,7 @@ test("literal slash and failed delivery preserve the original draft", async () =
   assert.equal(h.field().editor.Text(),"//review")
 })
 
-test("model dropdown searches and stages a selection until Queue", async () => {
+test("model dropdown searches and stages a selection until Steer", async () => {
   const h = setup()
   await h.done
   h.field().editor.SetText("unsent")
@@ -365,11 +367,11 @@ test("model dropdown searches and stages a selection until Queue", async () => {
   assert.deepEqual(h.reasoning().map(x=>x.label),["Max"])
   h.reasoning()[0].onPress()
   assert.deepEqual(h.calls,[])
-  h.button("Queue").onPress()
+  h.button("Steer").onPress()
   await h.done
   assert.deepEqual(h.calls,[
     ["POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next",variant:"max"}},{server:"remote"}],
-    ["POST","/api/session/ses_a/prompt",{text:"unsent",delivery:"queue"},{server:"remote"}],
+    ["POST","/api/session/ses_a/prompt",{text:"unsent",delivery:"steer"},{server:"remote"}],
   ])
   assert.equal(h.button("Next ×"),undefined)
 })
@@ -431,21 +433,21 @@ test("short and empty results retain a real width, constrained on narrow windows
 test("/model stages locally, /compact skips it and Ctrl+Enter consumes it on a command", async () => {
   const h = setup()
   h.field().editor.SetText("/model new/org/model")
-  assert.equal(h.button("Queue").disabled,true)
+  assert.equal(h.button("Queue"),undefined)
   assert.equal(h.button("Force").disabled,true)
   h.field().onSubmit()
   assert.equal(h.field().editor.Text(),"")
   h.button("Force").onPress()
   assert.deepEqual(h.calls,[])
   h.field().editor.SetText("/compact")
-  h.button("Queue").onPress()
+  h.button("Steer").onPress()
   await h.done
   assert.ok(h.button("Next ×"))
   h.field().editor.SetText("/review local")
   h.field().onSubmit()
   await h.done
   assert.deepEqual(h.calls,[
-    ["POST","/api/session/ses_a/compact",{delivery:"queue"},{server:"remote"}],
+    ["POST","/api/session/ses_a/compact",{delivery:"steer"},{server:"remote"}],
     ["POST","/api/session/ses_a/model",{model:{providerID:"new",id:"org/model"}},{server:"remote"}],
     ["POST","/api/session/ses_a/command",{name:"review",text:"local",delivery:"steer"},{server:"remote"}],
   ])
@@ -532,19 +534,19 @@ test("failed updates block delivery; retry skips an already applied model", asyn
   h.field().onSubmit()
   h.field().editor.SetText("retry")
   h.ok = false
-  h.button("Queue").onPress()
+  h.button("Steer").onPress()
   await h.done
   assert.deepEqual(h.calls.map(c=>c[1]),["/api/session/ses_a/model"])
   assert.equal(h.field().editor.Text(),"retry")
   assert.ok(h.button("Next ×"))
   h.updateModel = async () => ({ok:true})
-  h.button("Queue").onPress()
+  h.button("Steer").onPress()
   await h.done
   assert.equal(h.field().editor.Text(),"retry")
   assert.ok(h.button("Next ×"))
   h.session.variant = "low"
   h.ok = true
-  h.button("Queue").onPress()
+  h.button("Steer").onPress()
   await h.done
   assert.equal(h.button("Next ×"),undefined)
   assert.deepEqual(h.calls.map(c=>c[1].split("/").pop()),["model","model","prompt","prompt"])

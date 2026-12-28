@@ -483,7 +483,7 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire()
       }
 
-      function send(mode: "steer" | "queue" | "force") {
+      function send(mode: "steer" | "force") {
         const text = message.Text()
         if (!text.trim() || draft.pending || !active()) return
         if (mode !== "force") disarm()
@@ -496,7 +496,7 @@ export default plugin.defineWindow((ctx) => {
         }
         if (/^\/model\s/.test(text)) return stageModel(text.slice(6).trim(), text)
         const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
-        const delivery = mode === "queue" ? "queue" : "steer"
+        const delivery = "steer"
         let path: string
         let body: object
         if (command?.[1] === "compact") {
@@ -544,7 +544,7 @@ export default plugin.defineWindow((ctx) => {
           if (!await post(path, body, true)) return
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
-          toast.Show({ title: `${delivery === "queue" ? "Queued for" : "Sent to"} ${name}`, duration: 2 })
+          toast.Show({ title: `Sent to ${name}`, duration: 2 })
         })
       }
 
@@ -598,11 +598,9 @@ export default plugin.defineWindow((ctx) => {
         }, [
           composer,
           ui.frame({ key: "delivery", direction: "col", w: 68, minW: 68, gap: 4 }, [
-            ui.button({ w: "full", h: 26, size: "small", text: "Queue", variant: "outline",
-              disabled: disabled || modelCommand,
-              onPress: view.Handler(() => send("queue")) }),
-            ui.button({ w: "full", h: 26, size: "small", text: "Steer", variant: "primary", disabled,
-              help: modelCommand ? "Select model for the next send" : busy ? "Send before the next model call" : "Send and resume this session",
+            ui.button({ key: "steer", w: "full", h: 26, size: "small", icon: "arrow-up", label: "Steer",
+              variant: "primary", disabled,
+              help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
               onPress: view.Handler(() => send("steer")) }),
             ui.button({ key: "force", w: "full", h: 26, size: "small",
               text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",

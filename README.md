@@ -4,7 +4,7 @@ A native OpenCode Desktop plugin for messaging subagents, running session comman
 
 ![A completed subagent session showing a follow-up and the subagent's reply in OpenCode Desktop](docs/subquery.png)
 
-*Subquery in a completed session. The current version keeps Queue, Steer, and Force visible in place of the single Send button shown here.*
+*Subquery in a completed session. The current version shows an up arrow for Steer with Force directly below it.*
 
 ## Install
 
@@ -18,7 +18,7 @@ Desktop loads the TypeScript directly. No build, external service, or API key is
 
 OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
-- **Steer** or **Ctrl+Enter** (**Cmd+Enter** on macOS) resumes an idle session or delivers before the next model call. Enter inserts a newline. **Queue** waits until the current work finishes. All three actions stay stacked on the right, with **Force** disabled when idle.
+- **↑ (Steer)** or **Ctrl+Enter** (**Cmd+Enter** on macOS) resumes an idle session or delivers before the next model call. Enter inserts a newline. **Force** sits below the arrow and is disabled when idle.
 - **Force** requires two clicks. The first turns the button red and changes it to **Force?**. Click again within three seconds to interrupt the current run, including running tools. Press Esc, edit the draft, or switch tabs to cancel confirmation. Once confirmed, Force waits up to 30 seconds for the original session to stop, then resumes it with your message as steering input. If OpenCode cannot confirm the stop, the draft and pending model stay in the bar. If delivery fails after the stop, the session may remain idle and the draft stays available.
 - Click **/** to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.
 - **`/compact`** requests a summary of the session history. It accepts no arguments.
@@ -27,7 +27,7 @@ OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [
 - **Reasoning:** the row along the bottom shows the selected model's supported levels. Click a level to select it or click the highlighted level again to use the default. Reopen the picker to adjust a newly selected model.
 - **`/model provider/model#variant`** selects the model and reasoning level for your next message, just like the picker. **Next ×** clears the pending selection. Each tab keeps its own choice.
 
-Queue, Steer, Force and Ctrl+Enter apply the selection just before submitting a message or named server command. `/compact` leaves it pending. Force interrupts first. OpenCode uses a session-wide model, so Queue changes the model at submission time and can affect ongoing work before the queued message runs. If the model update fails, sending stops. If the update succeeds but delivery fails, the model may already have changed and the draft stays available.
+Steer, Force and Ctrl+Enter apply the selection just before submitting a message or named server command. `/compact` leaves it pending. Force interrupts first. If the model update fails, sending stops. If the update succeeds but delivery fails, the session model may already have changed and the draft stays available.
 
 Drafts stay in memory per window, server, and session. Picking a model or reasoning level leaves your message untouched. If a request fails, check the session before retrying. On hot reload, Subquery restores the session associated with each editor. The first upgrade from a version before 1.4.1 clears unassigned fields to prevent old text from appearing in another tab.
 
