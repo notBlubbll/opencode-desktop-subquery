@@ -11,6 +11,8 @@ const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
 const MENU_W = 480
 const LIST_MAX_H = 358
 const ROW_H = 31
+// Match Desktop's subagent Stop? timeout (features/subagents/src/shells/view.rs).
+const FORCE_CONFIRM_MS = 3000
 
 function effortLabel(level: string) {
   if (level === "xhigh") return "XHigh"
@@ -75,6 +77,37 @@ export default plugin.defineWindow((ctx) => {
   const toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   const drafts = new Map<string, Draft>()
+  const system = ctx.GetService("System")
+  // Only one button can await confirmation in this window. Never restore it on reload.
+  let armed: { key: string; text: string; until: number; timer: number } | undefined
+
+  function disarm() {
+    if (!armed) return
+    clearTimeout(armed.timer)
+    armed = undefined
+    changed.Fire()
+  }
+
+  function confirmForce(key: string, text: string) {
+    const now = system.Now()
+    const confirmed = armed?.key === key && armed.text === text && now < armed.until
+    disarm()
+    if (confirmed) return true
+    const timer = setTimeout(() => {
+      if (armed?.timer === timer) disarm()
+    }, FORCE_CONFIRM_MS)
+    armed = { key, text, until: now + FORCE_CONFIRM_MS, timer }
+    changed.Fire()
+    return false
+  }
+
+  function messageEditor(key: string) {
+    const editor = ctx.CreateEditor()
+    editor.Changed.Connect(() => { if (armed?.key === key) disarm() })
+    editor.KeyPressed.Connect(k => { if (k === "Escape" && armed?.key === key) disarm() })
+    return editor
+  }
+
   // Desktop retains native editors by creation index across reloads. Slot 0
   // is the search field. Restore the owners of the subsequent slots in order
   // before the first render, even when a different tab is now active.
@@ -85,7 +118,7 @@ export default plugin.defineWindow((ctx) => {
     }),
     state => {
       state?.messageOwnersV1?.forEach((key, index) => {
-        drafts.set(key, { message: ctx.CreateEditor(), pending: false,
+        drafts.set(key, { message: messageEditor(key), pending: false,
           nextModel: state.selections?.[index] ?? undefined })
       })
     },
@@ -94,7 +127,7 @@ export default plugin.defineWindow((ctx) => {
   function draftFor(key: string): Draft {
     const existing = drafts.get(key)
     if (existing) return existing
-    const message = ctx.CreateEditor()
+    const message = messageEditor(key)
     // An initial value passed to CreateEditor won't overwrite a reused slot.
     // Older builds stored model IDs here. Never adopt text of unknown origin.
     if (message.Text() !== "") message.SetText("")
@@ -145,8 +178,12 @@ export default plugin.defineWindow((ctx) => {
     })
   }
   sessions.RoutedChanged.Connect(() => {
+    disarm()
     if (picker) { picker = undefined; popover.Close() }
     loadLevels()
+  })
+  sessions.Changed.Connect(tab => {
+    if (armed && !tab.busy && armed.key === `${tab.serverId}:${tab.id}`) disarm()
   })
   loadLevels()
 
@@ -323,6 +360,7 @@ export default plugin.defineWindow((ctx) => {
       // Keep async menus and writes bound to the tab that opened them.
       function run(action: () => Promise<void>) {
         if (draft.pending || !active()) return
+        disarm()
         draft.pending = true
         changed.Fire()
         task.spawn(async () => {
@@ -415,6 +453,7 @@ export default plugin.defineWindow((ctx) => {
 
       function pickModel() {
         if (!active()) return
+        disarm()
         if (failed || scope !== `${serverId}:${directory}`) loadLevels(true)
         filter.SetText("")
         const opened = sessions.Open().filter(tab => tab.serverId === serverId)
@@ -447,6 +486,7 @@ export default plugin.defineWindow((ctx) => {
       function send(mode: "steer" | "queue" | "force") {
         const text = message.Text()
         if (!text.trim() || draft.pending || !active()) return
+        if (mode !== "force") disarm()
         if (mode === "force" && (!busy || !sessions.Routed()?.busy)) return
         if (mode !== "steer" && /^\/model(?:\s|$)/.test(text)) return
         if (text.trimEnd() === "/model") {
@@ -473,6 +513,7 @@ export default plugin.defineWindow((ctx) => {
           path = "prompt"
           body = { text: text.startsWith("//") ? text.slice(1) : text, delivery }
         }
+        if (mode === "force" && !confirmForce(key, text)) return
         const nextModel = path === "compact" ? undefined : draft.nextModel
         const before = modelName(sessions.Routed()!)
         run(async () => {
@@ -502,6 +543,7 @@ export default plugin.defineWindow((ctx) => {
         const locked = !writable || draft.pending
         const disabled = locked || !message.Text().trim()
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
+        const confirming = armed?.key === key && busy && !disabled && !modelCommand
         const row = { w: "full", align: "center", gap: 6 } as const
         const composer = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, [
           ui.row(row, [
@@ -526,7 +568,7 @@ export default plugin.defineWindow((ctx) => {
               key: "clear-model", text: "Next ×", size: "small", variant: "outline", disabled: locked,
               help: "Selected for the next send. Click to keep the session’s current model.",
               onPress: view.Handler(() => {
-                if (!draft.pending && active()) { draft.nextModel = undefined; changed.Fire() }
+                if (!draft.pending && active()) { disarm(); draft.nextModel = undefined; changed.Fire() }
               }),
             }),
           ]),
@@ -534,6 +576,7 @@ export default plugin.defineWindow((ctx) => {
             ui.button({ key: "subquery-commands", text: "/", variant: "outline",
               disabled: locked, onPress: view.Handler(pickCommand) }),
             ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: 128,
+              keys: confirming ? ["Escape"] : undefined,
               multiline: true, readOnly: draft.pending,
               placeholder: writable ? `Message ${name} or /command · Ctrl+Enter` : "Server offline or read-only",
               onSubmit: view.Handler(() => send("steer")) }),
@@ -541,6 +584,7 @@ export default plugin.defineWindow((ctx) => {
         ])
         const bar = ui.frame({
           direction: "row", align: "center", w: "full", maxW: childSlot ? undefined : 720,
+          keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
           gap: 8, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
         }, [
           composer,
@@ -551,9 +595,11 @@ export default plugin.defineWindow((ctx) => {
             ui.button({ w: "full", h: 26, size: "small", text: "Steer", variant: "primary", disabled,
               help: modelCommand ? "Select model for the next send" : busy ? "Send before the next model call" : "Send and resume this session",
               onPress: view.Handler(() => send("steer")) }),
-            ui.button({ w: "full", h: 26, size: "small", text: "Force", variant: "danger",
+            ui.button({ key: "force", w: "full", h: 26, size: "small",
+              text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
               disabled: disabled || !busy || modelCommand,
-              help: busy ? "Interrupt the current run, then send this message immediately" : "No running task to interrupt",
+              help: confirming ? "Click again to interrupt and send. Esc cancels." :
+                busy ? "Click twice within 3 seconds to interrupt and send" : "No running task to interrupt",
               onPress: view.Handler(() => send("force")) }),
           ]),
         ])

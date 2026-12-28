@@ -11,14 +11,31 @@ function setup(options = {}, editors = [], hotState) {
     field: x => x, button: x => x, badge: x => x, select:x=>x,
     col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
   const h = {
+    now: 0,
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
       providerId: "first", modelId: "org/example", variant: "high", agent: "general", busy: true },
     calls: [], ok: true, live: true, choice: null, slots: {}, right: 0, width: 1200,
   }
+  const timers = new Map()
+  let nextTimer = 0
+  const schedule = (fn, ms) => {
+    timers.set(++nextTimer, {fn, at:h.now+ms})
+    return nextTimer
+  }
+  h.advance = ms => {
+    h.now += ms
+    for (const [id,timer] of timers) {
+      if (timer.at > h.now) continue
+      timers.delete(id)
+      timer.fn()
+    }
+  }
   const services = {
+    System: { Now: () => h.now },
     Layout: { Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
     Store: { Value: (_,initial) => ({Get:()=>h.left ?? initial, Set:v=>h.left=v}) },
-    Sessions: { Routed: () => h.session, Open: () => [h.session], RoutedChanged: {Connect: fn=>h.routeChanged=fn} },
+    Sessions: { Routed: () => h.session, Open: () => [h.session], RoutedChanged: {Connect: fn=>h.routeChanged=fn},
+      Changed: {Connect: fn=>h.sessionChanged=fn} },
     Popover: { Open: spec=>h.open=spec, Close: ()=>h.open=null },
     Server: { IsLive: () => h.live, CanWrite: () => true, RequestAsync: async (...args) => {
       if (args[1] === "/api/model") return {ok:true,json:{data:[
@@ -51,12 +68,14 @@ function setup(options = {}, editors = [], hotState) {
     CreateEditor() {
       const i = editorIndex++
       editors[i] ??= ""
-      return { Text: () => editors[i], SetText: v => editors[i] = v, Version: () => 1, Focus() {} }
+      let changed, key
+      return { Text: () => editors[i], SetText(v) { editors[i] = v; changed?.(v) }, Version: () => 1, Focus() {},
+        Changed: {Connect: fn=>changed=fn}, KeyPressed: {Connect: fn=>key=fn}, press: k=>key(k) }
     },
   }
-  new Function("require","exports","task",code)(
+  new Function("require","exports","task","setTimeout","clearTimeout",code)(
     k => ({default:k.endsWith("ui") ? ui : {defineWindow: fn => fn(ctx)}}),
-    {}, {spawn:fn => h.done = fn()})
+    {}, {spawn:fn => h.done = fn()},schedule,id=>timers.delete(id))
   h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
@@ -132,14 +151,54 @@ test("the vertical stack stays visible before, during and after a run", async ()
   checkStack()
 })
 
-test("Force awaits stop, ignores double presses and steers the original session after tab switch", async () => {
+test("Force expires after three seconds even when the timer callback is late", () => {
+  const h = setup()
+  h.field().editor.SetText("change direction")
+  h.button("Force").onPress()
+  assert.equal(h.button("Force?").variant,"danger")
+  h.advance(2999)
+  assert.ok(h.button("Force?"))
+  h.advance(1)
+  assert.ok(h.button("Force"))
+  h.button("Force").onPress()
+  h.now += 3000
+  h.button("Force?").onPress()
+  assert.deepEqual(h.calls,[])
+  h.advance(3000)
+  assert.ok(h.button("Force"))
+  assert.equal(h.field().editor.Text(),"change direction")
+})
+
+test("Escape, edits, tab changes and the end of a run disarm Force", () => {
+  const h = setup()
+  h.field().editor.SetText("draft")
+  for (const cancel of [
+    () => h.bar().style.onKey({keyName:"Escape"}),
+    () => h.field().editor.press("Escape"),
+    () => h.field().editor.SetText("edited draft"),
+    () => h.routeChanged(),
+    () => h.sessionChanged({...h.session,busy:false}),
+    () => h.openModels(),
+  ]) {
+    h.button("Force").onPress()
+    assert.ok(h.button("Force?"))
+    cancel()
+    assert.ok(h.button("Force"))
+    assert.deepEqual(h.calls,[])
+  }
+})
+
+test("Force awaits confirmation and stop, ignores extra clicks and steers the original session", async () => {
   const h = setup()
   let finish
   h.interrupt = () => new Promise(resolve=>finish=resolve)
   h.field().editor.SetText("change direction")
-  const force = h.button("Force")
-  force.onPress()
-  force.onPress()
+  h.button("Force").onPress()
+  assert.deepEqual(h.calls,[])
+  h.advance(2999)
+  const confirm = h.button("Force?")
+  confirm.onPress()
+  confirm.onPress()
   assert.deepEqual(h.calls,[["POST","/api/session/ses_a/interrupt?resume=false",undefined,{server:"remote"}]])
   const original = h.session
   h.session = {...original,id:"ses_other",serverId:"local"}
@@ -159,11 +218,13 @@ test("Force stops on interrupt failure and keeps the message on send failure", a
   h.field().editor.SetText("/review local")
   h.ok = false
   h.button("Force").onPress()
+  h.button("Force?").onPress()
   await h.done
   assert.equal(h.calls.length,1)
   assert.equal(h.field().editor.Text(),"/review local")
   h.interrupt = async () => ({ok:true})
   h.button("Force").onPress()
+  h.button("Force?").onPress()
   await h.done
   assert.deepEqual(h.calls[2],["POST","/api/session/ses_a/command",
     {name:"review",text:"local",delivery:"steer"},{server:"remote"}])
@@ -417,11 +478,14 @@ test("Force interrupts before changing the model and waits for success on the or
   h.field().editor.SetText("continue")
   h.ok = false
   h.button("Force").onPress()
+  assert.deepEqual(h.calls,[])
+  h.button("Force?").onPress()
   await h.done
   assert.equal(h.calls.length,1)
   assert.ok(h.button("Next ×"))
   h.ok = true
   h.button("Force").onPress()
+  h.button("Force?").onPress()
   await Promise.resolve()
   assert.equal(h.calls.length,3)
   h.session = {...h.session,id:"ses_b",serverId:"local"}
