@@ -151,7 +151,7 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
   const reload = setup({},editors,h.save(),settings)
   assert.equal(reload.bar()[0].style.key,"input")
   assert.equal(reload.field().editor.Text(),"first\nsecond")
-  assert.ok(reload.button("Next ×"))
+  assert.ok(reload.button("Cancel"))
   reload.toolbar()[0].onPress()
   await reload.done
   assert.equal(reload.menu.anchorKey,"subquery-commands")
@@ -343,7 +343,7 @@ test("shell requires separate confirmation and leaves the draft and staged model
   await h.plus("shell")
   assert.deepEqual(h.calls,[["POST","/api/session/ses_a/shell",{command:"git status"},{server:"remote"}]])
   assert.equal(h.field().editor.Text(),"pending")
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   h.approve = () => { h.session = {...h.session,id:"other"}; return true }
   await h.plus("shell")
   assert.equal(h.calls.length,1)
@@ -638,7 +638,7 @@ test("Change model applies a reasoning-only change on a busy tab with an empty d
   h.openModels()
   h.reasoning()[0].onPress()
   assert.deepEqual(h.calls,[])
-  assert.deepEqual(h.toolbar().slice(3,5).map(x=>x.text),["Next ×","Change model"])
+  assert.deepEqual(h.toolbar().slice(3,5).map(x=>x.text),["Cancel","Change model"])
   assert.equal(h.button("Queue").disabled,true)
   const change = h.button("Change model")
   assert.equal(change.disabled,false)
@@ -649,7 +649,7 @@ test("Change model applies a reasoning-only change on a busy tab with an empty d
     ["POST","/api/session/ses_a/model",{model:{providerID:"first",id:"org/example",variant:"low"}},{server:"remote"}],
   ])
   assert.equal(h.button("Change model"),undefined)
-  assert.equal(h.button("Next ×"),undefined)
+  assert.equal(h.button("Cancel"),undefined)
 })
 
 test("Change model keeps the draft and files, blocks double clicks and allows retry", async () => {
@@ -667,12 +667,12 @@ test("Change model keeps the draft and files, blocks double clicks and allows re
   change.onPress()
   change.onPress()
   assert.equal(h.button("Change model").disabled,true)
-  assert.equal(h.button("Next ×").disabled,true)
+  assert.equal(h.button("Cancel").disabled,true)
   assert.equal(h.calls.length,1)
   finish({ok:false,status:409})
   await h.done
   assert.equal(h.button("Change model").disabled,false)
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   assert.ok(h.error)
   h.updateModel = async () => ({ok:true})
   h.button("Change model").onPress()
@@ -680,7 +680,7 @@ test("Change model keeps the draft and files, blocks double clicks and allows re
   assert.equal(h.field().editor.Text(),"do not send")
   assert.equal(h.files().length,1)
   assert.equal(h.button("Change model"),undefined)
-  assert.equal(h.button("Next ×"),undefined)
+  assert.equal(h.button("Cancel"),undefined)
   assert.deepEqual(h.calls,Array(2).fill([
     "POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next"}},{server:"local"},
   ]))
@@ -689,19 +689,19 @@ test("Change model keeps the draft and files, blocks double clicks and allows re
   assert.deepEqual(h.calls.slice(2).map(x=>x[1]),["/api/session/ses_a/prompt"])
 })
 
-test("Next ×, reselecting the original effort and external updates remove both model actions", async () => {
+test("Cancel, reselecting the original effort and external updates remove both model actions", async () => {
   const h = setup({},[],undefined,new Map())
   await h.done
   h.width = 390
   for (const reset of [
-    () => h.button("Next ×").onPress(),
+    () => h.button("Cancel").onPress(),
     () => { h.openModels(); h.reasoning()[1].onPress() },
     () => { h.session.variant = "low"; h.sessionChanged(h.session) },
   ]) {
     h.openModels()
     h.reasoning()[0].onPress()
     const change = h.button("Change model")
-    assert.deepEqual(h.bar().at(-1).map(x=>x.text),["Next ×","Change model"])
+    assert.deepEqual(h.bar().at(-1).map(x=>x.text),["Cancel","Change model"])
     h.session = {...h.session,id:"other"}
     change.onPress()
     assert.equal(h.button("Change model"),undefined)
@@ -709,7 +709,7 @@ test("Next ×, reselecting the original effort and external updates remove both 
     reset()
     change.onPress()
     assert.equal(h.button("Change model"),undefined)
-    assert.equal(h.button("Next ×"),undefined)
+    assert.equal(h.button("Cancel"),undefined)
     assert.deepEqual(h.calls,[])
   }
 })
@@ -738,7 +738,7 @@ test("model dropdown searches and stages a selection until Steer", async () => {
   h.picker()[1].renderRow(1).style.onPress()
   assert.deepEqual(h.calls,[])
   assert.equal(h.field().editor.Text(),"unsent")
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   h.openModels()
   assert.deepEqual(h.reasoning().map(x=>x.label),["Max"])
   h.reasoning()[0].onPress()
@@ -749,7 +749,7 @@ test("model dropdown searches and stages a selection until Steer", async () => {
     ["POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next",variant:"max"}},{server:"remote"}],
     ["POST","/api/session/ses_a/prompt",{text:"unsent",delivery:"steer"},{server:"remote"}],
   ])
-  assert.equal(h.button("Next ×"),undefined)
+  assert.equal(h.button("Cancel"),undefined)
 })
 
 test("reasoning picker follows the active model, rejects stale choices and supports reset", async () => {
@@ -775,7 +775,7 @@ test("reasoning picker follows the active model, rejects stale choices and suppo
   const stale = h.reasoning()[0]
   h.session = {...h.session,providerId:"second",modelId:"org/next",variant:"max"}
   stale.onPress()
-  assert.equal(h.button("Next ×"),undefined)
+  assert.equal(h.button("Cancel"),undefined)
   h.openModels()
   assert.deepEqual(h.reasoning().map(x=>x.label),["Max"])
   assert.equal(h.calls.length,2)
@@ -818,7 +818,7 @@ test("/model stages locally, /compact skips it and Ctrl+Enter consumes it on a c
   h.field().editor.SetText("/compact")
   h.button("Steer").onPress()
   await h.done
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   h.field().editor.SetText("/review local")
   h.field().onSubmit()
   await h.done
@@ -836,13 +836,13 @@ test("pending choices stay with the draft across hot reloads and can be cleared"
   h.field().onSubmit()
   h.field().editor.SetText("draft")
   h.session = {...h.session,id:"ses_b"}
-  assert.equal(h.button("Next ×"),undefined)
+  assert.equal(h.button("Cancel"),undefined)
   assert.deepEqual(h.calls,[])
   const reloaded = setup({},editors,h.save())
   reloaded.session.serverId = "local"
-  assert.equal(reloaded.button("Next ×"),undefined)
+  assert.equal(reloaded.button("Cancel"),undefined)
   reloaded.session.serverId = "remote"
-  reloaded.button("Next ×").onPress()
+  reloaded.button("Cancel").onPress()
   assert.equal(reloaded.field().editor.Text(),"draft")
   reloaded.button("Steer").onPress()
   await reloaded.done
@@ -868,7 +868,7 @@ test("Force keeps the model and message pending if the old run does not settle",
   assert.equal(h.calls.length,2)
   assert.match(h.error,/Could not confirm/)
   assert.equal(h.field().editor.Text(),"hold this")
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   assert.equal(h.field().readOnly,false)
 })
 
@@ -887,7 +887,7 @@ test("Force interrupts before changing the model and waits for success on the or
   h.button("Force?").onPress()
   await h.done
   assert.equal(h.calls.length,1)
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   h.ok = true
   h.button("Force").onPress()
   h.button("Force?").onPress()
@@ -914,16 +914,16 @@ test("failed updates block delivery; retry skips an already applied model", asyn
   await h.done
   assert.deepEqual(h.calls.map(c=>c[1]),["/api/session/ses_a/model"])
   assert.equal(h.field().editor.Text(),"retry")
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   h.updateModel = async () => ({ok:true})
   h.button("Steer").onPress()
   await h.done
   assert.equal(h.field().editor.Text(),"retry")
-  assert.ok(h.button("Next ×"))
+  assert.ok(h.button("Cancel"))
   h.session.variant = "low"
   h.ok = true
   h.button("Steer").onPress()
   await h.done
-  assert.equal(h.button("Next ×"),undefined)
+  assert.equal(h.button("Cancel"),undefined)
   assert.deepEqual(h.calls.map(c=>c[1].split("/").pop()),["model","model","prompt","prompt"])
 })

@@ -754,8 +754,8 @@ export default plugin.defineWindow((ctx) => {
             onPress: view.Handler(() => send("force")) }),
         ])
         const modelButtons = selection !== current ? [
-          ui.button({ key: "clear-model", text: "Next ×", size: "small", variant: "outline", disabled: locked,
-            help: "Selected for the next send. Click to keep the session’s current model.",
+          ui.button({ key: "clear-model", text: "Cancel", size: "small", variant: "outline", disabled: locked,
+            help: "Discard the pending model and reasoning change. Keep the draft and current run.",
             onPress: view.Handler(() => {
               if (!draft.pending && active() && draft.nextModel === selection) {
                 disarm()

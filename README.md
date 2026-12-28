@@ -2,9 +2,7 @@
 
 A native OpenCode Desktop plugin for messaging subagents, running session commands, and switching models and reasoning levels. The input sits below the subagent status line and spans the conversation column.
 
-The default layout places the toolbar below the input. The screenshot shows the optional stacked layout.
-
-![Subquery in a running OpenCode subagent tab, with the agent and model selectors, message field, Steer and Force buttons](docs/subquery.png)
+[Install](#install) · [Send a follow-up](#send-a-follow-up) · [Change the model or reasoning level](#change-the-model-or-reasoning-level) · [File and command menu](#native-file-and-command-menu) · [Switch agents](#switch-agents) · [Layout](#layout)
 
 ## Install
 
@@ -14,38 +12,84 @@ The default layout places the toolbar below the input. The screenshot shows the 
 
 Desktop loads the TypeScript directly. No build, external service, or API key is required. This targets the experimental GUI contract 1.22 and OpenCode 2.6.7. The plugin keeps the original `subagent-bar` ID for upgrades.
 
-## Use
+## Send a follow-up
 
-The default toolbar sits below the multiline message field. Click **+** to open the following menu:
+Open the subagent’s tab and type in the field below its status line. If the tab says **Done**, click **↑ Send** to resume the conversation. The arrows in this example trace `Test` from the input to the message in the conversation.
 
-- **Images and files** opens the local file picker. You can also press **Ctrl+U** (**Cmd+U** on macOS) or drop files onto the bar. On remote sessions the picker searches the server's project files instead. Click an attachment to remove it.
-- **Commands** lists session commands. You can also type `/review branch-name` or another command directly. Picking a command keeps existing text as arguments. Use `//review` to send literal `/review` text.
-- **Context** searches project files by name. Select a result to attach it. Typing a standalone `@` at the end of the draft opens the same search.
-- **Shell command** opens a separate prompt. Review the command, server and directory before clicking **Run**. Typing `!` in an empty field opens the prompt. Shell commands leave your draft, files and model selection intact.
+![Subquery’s default toolbar in a completed subagent tab, with red arrows connecting the Test draft and Send button to the posted message](docs/send-follow-up.png)
 
-Attachments are file references. OpenCode reads the files on the session's server when you send a message or named command. Failed sends keep the attachments with the draft.
+While the subagent is running, choose when it should receive your message:
 
-### Sending
+| Action | What happens |
+| --- | --- |
+| **Queue** | Lets the current work continue and delivers your message before the next model call using OpenCode’s `steer` mode. |
+| **↑ Send** → **Force?** | Interrupts the current run, including running tools, then resumes the session with your message. |
+| **Ctrl+Enter** (**Cmd+Enter** on macOS) | Steers a running agent or resumes an idle one. **Enter** alone inserts a newline. |
 
-- **Queue** steers a running agent before its next model call without interrupting the current work. It uses OpenCode's `steer` delivery mode.
-- **↑ Send** sends immediately when idle. While the agent is busy, click the arrow and then **Force?** within three seconds to interrupt and send.
-- **Ctrl+Enter** (**Cmd+Enter** on macOS) always steers without interrupting. Enter inserts a newline.
+To confirm an interruption, click the red **Force?** button within three seconds. Press **Esc**, edit the draft, or switch tabs to cancel confirmation. Subquery waits up to 30 seconds for the run to stop. If it cannot confirm the stop, it keeps your draft and pending model. If delivery fails after the stop, the session may remain idle.
 
-Run **Subquery: Toggle bottom toolbar** from the command palette to switch to the stacked layout shown above. **↑ Steer** handles ordinary sends, **Force** handles interruptions and **/** opens the command list directly. Subquery remembers your choice.
+## Change the model or reasoning level
+
+### 1. Pick a model
+
+Click the model name or submit `/model`. Search by provider or model name, then click a result or press **Enter** to choose the first match. **Recent** includes the current selection, previous choices and models from open tabs on this server. Other models are grouped by provider.
+
+![Model picker with a search field, recent models, OpenRouter results and reasoning levels from Minimal to Max](docs/model-picker.png)
+
+The bottom row shows the selected model’s supported reasoning levels. Reopen the picker after choosing a model to adjust its level. Click the highlighted level again to restore the default. You can also submit `/model provider/model#variant` to select both at once.
+
+### 2. Apply, cancel or send
+
+Choosing a different model or reasoning level gives you two buttons beside the picker. Each tab keeps its own selection.
+
+![Pending selection with the Change model tooltip explaining that the action sends no message and leaves the run active](docs/change-model.png)
+
+*The button labeled **Next ×** in this screenshot is now **Cancel**.*
+
+- **Cancel** discards the pending selection. Your draft, attachments and running task stay intact.
+- **Change model** updates the session for its next model call. You can use it with an empty draft. It sends no message and leaves the current run in progress.
+- **Send with the pending selection** by using the usual send controls. Subquery applies the change just before submitting your message or named command. Force interrupts first. `/compact` leaves the choice pending.
+
+Both buttons disappear when you apply the change, cancel it or pick the current settings again. If the model update fails, Subquery keeps your draft and stops the send. If the update succeeds but delivery fails, the session may already use the new model.
+
+### 3. Check the switch
+
+![OpenCode timeline marker reading Switched to SubQ Savant 1.4](docs/model-switched.png)
+
+OpenCode records the switch in the conversation. In the [follow-up example](#send-a-follow-up), the **Switched to SubQ Savant 1.4** marker appears before `Test`. The status line also shows **SubQ Savant 1.4**. Use these indicators to check the session model, since the agent’s reply can name an older model.
+
+## Native file and command menu
+
+Click **+** at the left of the default toolbar to open Subquery’s menu. It uses OpenCode Desktop’s native menu controls.
+
+![OpenCode’s native menu above the plus button, showing Images and files, Commands, Context and Shell command with their shortcuts](docs/add-menu.png)
+
+| Menu item | Shortcut in the input | What it does |
+| --- | --- | --- |
+| **Images and files** | **Ctrl+U** (**Cmd+U** on macOS) | Opens the system file picker for one or more attachments. Local sessions also accept files dropped onto the bar. Remote sessions search the server’s project files instead. |
+| **Commands** | `/` followed by a command name | Lists session commands. Picking one keeps the existing draft as its arguments. You can also type `/review branch-name` directly. |
+| **Context** | A standalone `@` at the end of the draft | Searches the current project by filename. Select a result to attach it to the draft. |
+| **Shell command** | `!` in an empty field | Opens a separate prompt. Review the command, server and directory before clicking **Run**. Your draft, attachments and pending model stay intact. |
+
+Click an attachment to remove it. OpenCode reads the selected files on the session’s server when you send a message or named command. Failed sends keep the attachments with the draft.
+
+Use `//review` to send literal `/review` text. Use `/compact` to summarize the session history; it accepts no arguments or attachments.
+
+## Switch agents
+
+Click the agent name to switch the active session to another agent, such as `research-worker`. The dropdown reloads the project’s agents each time, checks the current agent and lists subagents first on child tabs. Hidden agents and `.opencode-findings/` entries are excluded. The switch applies to the next model call without sending your draft or changing global settings.
+
+## Layout
+
+Run **Subquery: Toggle bottom toolbar** from the command palette to switch between the default toolbar and the stacked layout below. **↑ Steer** handles ordinary sends, **Force** handles interruptions and **/** opens the command list directly. Subquery remembers your choice.
+
+![Stacked layout in a running subagent tab, with Steer and Force beside the message field](docs/subquery.png)
 
 OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/src/shell/view/composer/dock.rs#L664-L681). The bottom toolbar follows [Desktop's composer layout](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/crates/session-view/src/composer/view.rs#L315-L405) using the plugin API's native multiline field. Desktop's full composer, including its attachment tray and inline mentions, cannot be mounted by a plugin.
 
 Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
-- **Force** requires two clicks. The first turns the button red and changes it to **Force?**. Click again within three seconds to interrupt the current run, including running tools. Press Esc, edit the draft, or switch tabs to cancel confirmation. Once confirmed, Force waits up to 30 seconds for the original session to stop, then resumes it with your message as steering input. If OpenCode cannot confirm the stop, the draft and pending model stay in the bar. If delivery fails after the stop, the session may remain idle and the draft stays available.
-- **`/compact`** requests a summary of the session history. It accepts no arguments or attachments.
-- **Click the agent name** to switch the active session to another agent, such as `research-worker`. The dropdown loads the project's agents each time it opens, checks the current agent, and shows subagents first on child tabs. Hidden agents and `.opencode-findings/` entries are excluded. The switch takes effect at the next model call without sending your draft or changing global configuration.
-- **Click the model name** or use **`/model`** to open the searchable picker. Recent shows the active model, previous Subquery choices, and models from open tabs on this server. Other models are grouped by provider. Select a row or press Enter to use the first match.
-- **Reasoning:** the row along the bottom shows the selected model's supported levels. Click a level to select it or click the highlighted level again to use the default. Reopen the picker to adjust a newly selected model.
-- **`/model provider/model#variant`** selects the model and reasoning level for your next message, just like the picker. Each tab keeps its own choice.
-- **Change model** appears next to **Next ×** when the selection differs from the session’s current model or reasoning level. Click it to apply the choice from the next model call onward, without sending your draft or interrupting a run. **Next ×** discards the choice. Both buttons disappear when you apply the change or return to the current selection.
-
-If you leave a choice pending, both layouts apply it just before submitting a message or named server command. `/compact` leaves it pending. Force interrupts first. If the model update fails, sending stops. If the update succeeds but delivery fails, the session model may already have changed and the draft stays available.
+## Drafts
 
 Drafts stay in memory per window, server, and session. Picking a model or reasoning level leaves your message untouched. If a request fails, check the session before retrying. On hot reload, Subquery restores the session associated with each editor. The first upgrade from a version before 1.4.1 clears unassigned fields to prevent old text from appearing in another tab.
 
