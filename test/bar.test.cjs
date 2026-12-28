@@ -127,7 +127,7 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
   assert.equal(input[0].multiline,true)
   assert.equal(input[0].minRows,1)
   assert.match(input[0].placeholder,/@ for context/)
-  assert.equal(input[0].maxH,180)
+  assert.equal(input[0].maxRows,8)
   assert.equal(input.style.clip,true)
   assert.equal(input.slice(1).filter(x=>x.style.pin && x.style.fill==="bg-base").length,4)
   assert.deepEqual(toolbar.at(-1).map(x=>x.key ?? x.style.key),["queue","send"])
@@ -162,6 +162,30 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
   ])
   reload["toggle-bottom-toolbar"]()
   assert.equal(reload.bar()[0].style.key,"toolbar")
+})
+
+test("bottom input matches Desktop's 45 pt single-line box above a 44 pt toolbar", () => {
+  const h = setup({},[],undefined,new Map())
+  for (const width of [410,710,1200]) {
+    h.width = width
+    const bar = h.bar()
+    const [input,toolbar] = bar
+    const {w,scale,origin,pl,pr,my} = input.style
+    const field = input[0]
+    // TextArea's own insets and line metrics, before the frame transform.
+    const pad = 8, line = 17.5, oneLine = line + 2 * pad
+    assert.deepEqual(origin,{x:0,y:0.5})
+    assert.ok(Math.abs(parseFloat(w) * scale - 100) < 1e-6)
+    assert.equal(13 * scale,14)
+    assert.equal((pl + pad) * scale,16)
+    assert.equal((pr + pad) * scale,12)
+    assert.equal(bar.style.pt + my + oneLine/2,16 + 21/2)
+    const height = bar.style.pt + 2 * my + oneLine
+    assert.equal(height,45)
+    assert.equal(height + toolbar.style.h,89)
+    assert.equal(bar.style.pt + 2 * my + field.maxH,180)
+    assert.ok(field.maxRows * line + 2 * pad <= field.maxH)
+  }
 })
 
 test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends normally", async () => {

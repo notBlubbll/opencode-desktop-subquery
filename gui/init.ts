@@ -7,6 +7,19 @@ import ui from "@opencode/ui"
 const ROW_INSET = 8
 const ROW_GAP = 8
 const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
+// Desktop 2.6.7: session-view/src/composer/view.rs and opencode-ui/src/style.rs.
+// The standard editor has 16/12/8/16 insets (top/right/bottom/left), one
+// 14 pt line on a 21 pt grid, and a 180 pt viewport above the 44 pt toolbar.
+// Rune TextArea supplies 8 pt on each side and a fixed 13/17.5 text style.
+// Scale just the editor around its vertical center. Its layout box is unscaled,
+// so reserve half the missing line height on each side and undo scale in width.
+const FIELD_PAD = 8
+const FIELD_SCALE = 14 / 13
+const LINE_INSET = (21 - 17.5) / 2
+const INPUT_LEFT = 16 / FIELD_SCALE - FIELD_PAD
+const INPUT_RIGHT = 12 / FIELD_SCALE - FIELD_PAD
+const INPUT_TOP = 16 - FIELD_PAD
+const FIELD_MAX_H = 180 - INPUT_TOP - 2 * LINE_INSET
 // opencode-pickers/src/presets/{view,reorder,tune}.rs, Desktop 2.6.7.
 const MENU_W = 480
 const LIST_MAX_H = 358
@@ -776,20 +789,23 @@ export default plugin.defineWindow((ctx) => {
             ])))] : []
         // Desktop's bare field is single-line. Mask only the native TextArea's
         // inset ring, keeping the editor, caret and multiline shortcuts intact.
-        const input = ui.frame({ key: "input", direction: "row", w: "full", align: "stretch",
-          px: bottom ? 8 : 0, mb: bottom ? 6 : 0, gap: 6, clip: bottom }, [
+        const input = ui.frame({ key: "input", direction: "row", align: "stretch",
+          w: bottom ? `${100 / FIELD_SCALE}%` : "full", scale: bottom ? FIELD_SCALE : 1,
+          origin: { x: 0, y: 0.5 }, pl: bottom ? INPUT_LEFT : 0, pr: bottom ? INPUT_RIGHT : 0,
+          my: bottom ? LINE_INSET : 0, gap: 6, clip: bottom }, [
             ...(bottom ? [] : [ui.col({ justify: "center" }, [commands])]),
-            ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: bottom ? 180 : 128,
-              // Desktop 2.6.7 code_field.rs reads minRows; the SDK omits it.
-              ...(bottom ? { minRows: 1 } : {}),
+            ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: bottom ? FIELD_MAX_H : 128,
+              // Desktop code_field.rs reads these even though the SDK omits them.
+              // Scroll at the last full line so the viewport never clips the caret.
+              ...(bottom ? { minRows: 1, maxRows: Math.floor((FIELD_MAX_H - 2 * FIELD_PAD) / 17.5) } : {}),
               keys: confirming ? ["Escape", "Mod+U"] : ["Mod+U"],
               multiline: true, readOnly: draft.pending,
               placeholder: !writable ? "Server offline or read-only" :
                 bottom ? "Add follow-up, / for commands, @ for context…" : `Message ${name} or /command · Ctrl+Enter`,
               onSubmit: view.Handler(() => send("steer")) }),
             ...(bottom ? [
-              ui.frame({ pin: { top: 0, bottom: 0, left: 4 }, w: 8, fill: "bg-base" }),
-              ui.frame({ pin: { top: 0, bottom: 0, right: 4 }, w: 8, fill: "bg-base" }),
+              ui.frame({ pin: { top: 0, bottom: 0, left: 0 }, w: INPUT_LEFT + 4, fill: "bg-base" }),
+              ui.frame({ pin: { top: 0, bottom: 0, right: 0 }, w: INPUT_RIGHT + 4, fill: "bg-base" }),
               ui.frame({ pin: { top: 0, left: 0, right: 0 }, h: 4, fill: "bg-base" }),
               ui.frame({ pin: { bottom: 0, left: 0, right: 0 }, h: 4, fill: "bg-base" }),
             ] : [actions]),
@@ -803,7 +819,7 @@ export default plugin.defineWindow((ctx) => {
             disarm()
             addFiles(event.paths)
           }),
-          gap: bottom ? 0 : 6, px: bottom ? 0 : compact ? 6 : 12, pt: 8, pb: bottom ? 0 : 8,
+          gap: bottom ? 0 : 6, px: bottom ? 0 : compact ? 6 : 12, pt: bottom ? INPUT_TOP : 8, pb: bottom ? 0 : 8,
           fill: "bg-base", radius: 10, shadow: "raised",
         }, bottom ? [...files, input, toolbar] : [toolbar, ...files, input])
         if (!childSlot) return bar
