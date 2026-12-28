@@ -26,6 +26,7 @@ type PickerRow = { heading: string } | { item: ModelEntry; recent: boolean; vari
 type Draft = {
   message: Editor
   pending: boolean
+  nextModel?: string
 }
 
 type AgentEntry = {
@@ -77,12 +78,16 @@ export default plugin.defineWindow((ctx) => {
   // Desktop retains native editors by creation index across reloads. Slot 0
   // is the search field. Restore the owners of the subsequent slots in order
   // before the first render, even when a different tab is now active.
-  ctx.BindHotState<{ messageOwnersV1: string[] }>(
-    () => ({ messageOwnersV1: Array.from(drafts.keys()) }),
+  ctx.BindHotState<{ messageOwnersV1: string[]; selections?: (string | null)[] }>(
+    () => ({
+      messageOwnersV1: Array.from(drafts.keys()),
+      selections: Array.from(drafts.values(), d => d.nextModel ?? null),
+    }),
     state => {
-      for (const key of state?.messageOwnersV1 ?? []) {
-        drafts.set(key, { message: ctx.CreateEditor(), pending: false })
-      }
+      state?.messageOwnersV1?.forEach((key, index) => {
+        drafts.set(key, { message: ctx.CreateEditor(), pending: false,
+          nextModel: state.selections?.[index] ?? undefined })
+      })
     },
   )
 
@@ -288,14 +293,16 @@ export default plugin.defineWindow((ctx) => {
       if (!session || !!session.parentId !== childSlot || (!childSlot && !regular) ||
           ("draft" in props && props.draft) ||
           (props.sessionId && props.sessionId !== session.id)) return null
-      const { id, serverId, parentId, directory, busy, variant, agent } = session
+      const { id, serverId, parentId, directory, busy, agent } = session
       const key = `${serverId}:${id}`
       const draft = draftFor(key)
       const { message } = draft
       const current = modelName(session)
-      const ref = current.split("#")[0]
-      const info = session.providerId && session.modelId ? models.Get(session.providerId, session.modelId) : null
-      const modelTitle = ref ? `${info?.providerName || session.providerId} / ${info?.modelName || session.modelId}` : "Choose model"
+      const selection = draft.nextModel ?? current
+      const ref = selection.split("#")[0]
+      const selected = parseModel(selection)
+      const info = selected ? models.Get(selected.providerID, selected.id) : null
+      const modelTitle = selected ? `${info?.providerName || selected.providerID} / ${info?.modelName || selected.id}` : "Choose model"
       const name = agent || (parentId ? "subagent" : "session")
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
@@ -304,7 +311,7 @@ export default plugin.defineWindow((ctx) => {
       const left = desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
       const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
-      const version = [key, name, current, modelTitle, directory, busy, compact, left, right, width, writable,
+      const version = [key, name, current, selection, modelTitle, directory, busy, compact, left, right, width, writable,
         message.Version(), revision].join("|")
 
       function active() {
@@ -330,10 +337,9 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
-      async function post(path: string, body: object, afterInterrupt = false) {
-        // After stopping, finish the operation on the original server/session
-        // even if focus has moved. Never resolve a new destination here.
-        if (!afterInterrupt && !active()) return false
+      async function post(path: string, body: object, continuing = false) {
+        // Once a send has started, keep every step on the original tab's target.
+        if (!continuing && !active()) return false
         const result = await server.RequestAsync("POST", `/api/session/${id}/${path}`, body, { server: serverId })
         if (!result.ok) toast.Error(`Could not update ${name}`, result.status
           ? `HTTP ${result.status}. Your draft was kept.`
@@ -415,31 +421,27 @@ export default plugin.defineWindow((ctx) => {
           .sort((a,b) => (b.updated ?? 0) - (a.updated ?? 0)).map(modelName)
         const viewportHeight = "height" in props ? props.height ?? 800 : 800
         picker = {
-          key, selected: ref, variant: variant || "",
-          recent: [current, ...(history.get(serverId) ?? []), ...opened],
+          key, selected: ref, variant: selected?.variant || "",
+          recent: [selection, current, ...(history.get(serverId) ?? []), ...opened],
           width: Math.min(MENU_W, Math.max(280, (width ?? 800) - 16)),
           height: Math.min(LIST_MAX_H, Math.max(120, viewportHeight / 2)),
           choose: value => {
-            if (active() && modelName(sessions.Routed()!) === current) applyModel(value)
+            if (active() && modelName(sessions.Routed()!) === current) stageModel(value)
           },
         }
         changed.Fire()
         popover.Open({ id: "models", anchorKey: "subquery-models", side: "top", align: "start", gap: 6 })
       }
 
-      function applyModel(ref: string, commandText?: string) {
-        const parsed = parseModel(ref)
-        if (!parsed) {
+      function stageModel(value: string, commandText?: string) {
+        if (draft.pending || !active()) return
+        if (!parseModel(value)) {
           toast.Info("Use provider/model or provider/model#variant")
           return
         }
-        run(async () => {
-          if (await post("model", { model: parsed })) {
-            history.set(serverId, Array.from(new Set([ref, current, ...(history.get(serverId) ?? [])])).slice(0, 8))
-            if (commandText && message.Text() === commandText) message.SetText("")
-            toast.Show({ title: `Model set to ${ref}`, duration: 3 })
-          }
-        })
+        draft.nextModel = value === modelName(sessions.Routed()!) ? undefined : value
+        if (commandText && message.Text() === commandText) message.SetText("")
+        changed.Fire()
       }
 
       function send(mode: "steer" | "queue" | "force") {
@@ -452,7 +454,7 @@ export default plugin.defineWindow((ctx) => {
           pickModel()
           return
         }
-        if (/^\/model\s/.test(text)) return applyModel(text.slice(6).trim(), text)
+        if (/^\/model\s/.test(text)) return stageModel(text.slice(6).trim(), text)
         const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
         const delivery = mode === "queue" ? "queue" : "steer"
         let path: string
@@ -471,7 +473,10 @@ export default plugin.defineWindow((ctx) => {
           path = "prompt"
           body = { text: text.startsWith("//") ? text.slice(1) : text, delivery }
         }
+        const nextModel = path === "compact" ? undefined : draft.nextModel
+        const before = modelName(sessions.Routed()!)
         run(async () => {
+          if (!active()) return
           if (mode === "force") {
             if (!active() || !sessions.Routed()?.busy) return
             const stop = await server.RequestAsync("POST", `/api/session/${id}/interrupt?resume=false`,
@@ -481,7 +486,13 @@ export default plugin.defineWindow((ctx) => {
               return
             }
           }
-          if (!await post(path, body, mode === "force")) return
+          if (nextModel && nextModel !== before) {
+            const model = parseModel(nextModel)
+            if (!model || !await post("model", { model }, true)) return
+            history.set(serverId, Array.from(new Set([nextModel, before, ...(history.get(serverId) ?? [])])).slice(0, 8))
+          }
+          if (!await post(path, body, true)) return
+          if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
           toast.Show({ title: `${delivery === "queue" ? "Queued for" : "Sent to"} ${name}`, duration: 2 })
         })
@@ -508,9 +519,16 @@ export default plugin.defineWindow((ctx) => {
               hover: "surface-hover", press: "surface-press", focusable: true,
               onPress: view.Handler(pickModel) }, [
               ui.text(modelTitle, { size: 13, color: "text-base", shrink: true, minW: 0, truncate: true }),
-              !!session.variant && ui.text(effortLabel(session.variant), { color: "text-weak", size: 13 }),
+              !!selected?.variant && ui.text(effortLabel(selected.variant), { color: "text-weak", size: 13 }),
               ui.icon("chevron-down", { size: 12 }),
             ]),
+            !!draft.nextModel && ui.button({
+              key: "clear-model", text: "Next ×", size: "small", variant: "outline", disabled: locked,
+              help: "Selected for the next send. Click to keep the session’s current model.",
+              onPress: view.Handler(() => {
+                if (!draft.pending && active()) { draft.nextModel = undefined; changed.Fire() }
+              }),
+            }),
           ]),
           ui.row(row, [
             ui.button({ key: "subquery-commands", text: "/", variant: "outline",
@@ -531,7 +549,7 @@ export default plugin.defineWindow((ctx) => {
               disabled: disabled || modelCommand,
               onPress: view.Handler(() => send("queue")) }),
             ui.button({ w: "full", h: 26, size: "small", text: "Steer", variant: "primary", disabled,
-              help: modelCommand ? "Apply model command" : busy ? "Send before the next model call" : "Send and resume this session",
+              help: modelCommand ? "Select model for the next send" : busy ? "Send before the next model call" : "Send and resume this session",
               onPress: view.Handler(() => send("steer")) }),
             ui.button({ w: "full", h: 26, size: "small", text: "Force", variant: "danger",
               disabled: disabled || !busy || modelCommand,

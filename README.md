@@ -24,13 +24,15 @@ OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [
 - **`/compact`** requests a summary of the session history. It accepts no arguments.
 - **Click the agent name** to switch the active session to another agent, such as `research-worker`. The dropdown loads the project's agents each time it opens, checks the current agent, and shows subagents first on child tabs. Hidden agents and `.opencode-findings/` entries are excluded. The switch takes effect at the next model call without sending your draft or changing global configuration.
 - **Click the model name** or use **`/model`** to open the searchable picker. Recent shows the active model, previous Subquery choices, and models from open tabs on this server. Other models are grouped by provider. Select a row or press Enter to use the first match.
-- **Reasoning:** the row along the bottom shows the current model's supported levels. Click a level to apply it immediately. Click the highlighted level again to restore the default. Recent choices include their reasoning level. To adjust a newly selected model, reopen the picker.
-- **`/model provider/model#variant`** applies the change directly. Model changes are immediate, even while the agent is busy. An in-flight model call continues on its original model.
+- **Reasoning:** the row along the bottom shows the selected model's supported levels. Click a level to select it or click the highlighted level again to use the default. Reopen the picker to adjust a newly selected model.
+- **`/model provider/model#variant`** selects the model and reasoning level for your next message, just like the picker. **Next ×** clears the pending selection. Each tab keeps its own choice.
+
+Queue, Steer, Force and Ctrl+Enter apply the selection just before submitting a message or named server command. `/compact` leaves it pending. Force interrupts first. OpenCode uses a session-wide model, so Queue changes the model at submission time and can affect ongoing work before the queued message runs. If the model update fails, sending stops. If the update succeeds but delivery fails, the model may already have changed and the draft stays available.
 
 Drafts stay in memory per window, server, and session. Picking a model or reasoning level leaves your message untouched. If a request fails, check the session before retrying. On hot reload, Subquery restores the session associated with each editor. The first upgrade from a version before 1.4.1 clears unassigned fields to prevent old text from appearing in another tab.
 
 ## Development
 
-Use Node.js 24 and npm. Run `npm install`, `npm run check`, and `npm test`. The tests simulate the Desktop services and check routing, command payloads, model changes, and draft handling. They do not send real prompts. For a live check, open two child tabs, leave a draft in one, change its model, and verify that the draft remains and the other tab's model is unchanged.
+Use Node.js 24 and npm. Run `npm install`, `npm run check`, and `npm test`. The tests simulate Desktop services and do not send real prompts. For a live check, select a different model in one child tab. Check that the session model stays unchanged until you send and that a second tab keeps its own selection.
 
 [OpenCode GUI plugin documentation](https://opencode.ai/docs/build/plugins/gui)

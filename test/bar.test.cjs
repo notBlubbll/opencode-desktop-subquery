@@ -35,6 +35,7 @@ function setup(options = {}, editors = [], hotState) {
         {id:"Execution",mode:"subagent"},
       ]}}
       if (args[1].endsWith("/interrupt?resume=false") && h.interrupt) return h.interrupt()
+      if (args[1].endsWith("/model") && h.updateModel) return h.updateModel()
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choice } },
@@ -59,7 +60,10 @@ function setup(options = {}, editors = [], hotState) {
   h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
-  h.button = label => [...h.bar()[1],...h.bar()[0].items[1]].find(x=>x.text===label)
+  h.button = label => {
+    const [composer,actions] = h.bar()
+    return [...actions,...composer.items.flat()].find(x=>x?.text===label)
+  }
   h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
   h.agent = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-agents").style
   h.field = () => h.bar()[0].items[1].find(x=>x.multiline)
@@ -269,7 +273,7 @@ test("literal slash and failed delivery preserve the original draft", async () =
   assert.equal(h.field().editor.Text(),"//review")
 })
 
-test("model dropdown opens up, searches and applies without prompting", async () => {
+test("model dropdown searches and stages a selection until Queue", async () => {
   const h = setup()
   await h.done
   h.field().editor.SetText("unsent")
@@ -291,10 +295,20 @@ test("model dropdown opens up, searches and applies without prompting", async ()
   assert.equal(h.picker()[1].renderRow(0)[0].text,"second")
   assert.equal(h.calls.length,0)
   h.picker()[1].renderRow(1).style.onPress()
-  await h.done
-  assert.deepEqual(h.calls,[["POST","/api/session/ses_a/model",
-    {model:{providerID:"second",id:"org/next"}},{server:"remote"}]])
+  assert.deepEqual(h.calls,[])
   assert.equal(h.field().editor.Text(),"unsent")
+  assert.ok(h.button("Next ×"))
+  h.openModels()
+  assert.deepEqual(h.reasoning().map(x=>x.label),["Max"])
+  h.reasoning()[0].onPress()
+  assert.deepEqual(h.calls,[])
+  h.button("Queue").onPress()
+  await h.done
+  assert.deepEqual(h.calls,[
+    ["POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next",variant:"max"}},{server:"remote"}],
+    ["POST","/api/session/ses_a/prompt",{text:"unsent",delivery:"queue"},{server:"remote"}],
+  ])
+  assert.equal(h.button("Next ×"),undefined)
 })
 
 test("reasoning picker follows the active model, rejects stale choices and supports reset", async () => {
@@ -306,16 +320,24 @@ test("reasoning picker follows the active model, rejects stale choices and suppo
   assert.deepEqual(first.map(x=>x.label),["Low","High"])
   assert.equal(h.calls.length,0)
   first[0].onPress()
+  assert.deepEqual(h.calls,[])
+  h.openModels()
+  assert.equal(h.reasoning()[0].fill,"surface-2")
+  h.reasoning()[0].onPress()
+  assert.deepEqual(h.calls,[])
+  h.field().editor.SetText("send at default effort")
+  h.button("Steer").onPress()
   await h.done
-  assert.deepEqual(h.calls[0][2],{model:{providerID:"first",id:"org/example",variant:"low"}})
+  assert.deepEqual(h.calls[0][2],{model:{providerID:"first",id:"org/example"}})
+  assert.equal(h.calls[1][2].delivery,"steer")
+  h.openModels()
+  const stale = h.reasoning()[0]
   h.session = {...h.session,providerId:"second",modelId:"org/next",variant:"max"}
-  first[0].onPress()
-  assert.equal(h.calls.length,1)
+  stale.onPress()
+  assert.equal(h.button("Next ×"),undefined)
   h.openModels()
   assert.deepEqual(h.reasoning().map(x=>x.label),["Max"])
-  h.reasoning()[0].onPress()
-  await h.done
-  assert.deepEqual(h.calls[1][2],{model:{providerID:"second",id:"org/next"}})
+  assert.equal(h.calls.length,2)
 })
 
 test("invalid models and stale dropdowns never write", () => {
@@ -343,18 +365,95 @@ test("short and empty results retain a real width, constrained on narrow windows
   assert.equal(h.picker()[1].text,"No matching models")
 })
 
-test("model and compact shortcuts use dedicated endpoints", async () => {
+test("/model stages locally, /compact skips it and Ctrl+Enter consumes it on a command", async () => {
   const h = setup()
   h.field().editor.SetText("/model new/org/model")
   assert.equal(h.button("Queue").disabled,true)
   assert.equal(h.button("Force").disabled,true)
   h.field().onSubmit()
-  await h.done
+  assert.equal(h.field().editor.Text(),"")
+  h.button("Force").onPress()
+  assert.deepEqual(h.calls,[])
   h.field().editor.SetText("/compact")
   h.button("Queue").onPress()
   await h.done
+  assert.ok(h.button("Next ×"))
+  h.field().editor.SetText("/review local")
+  h.field().onSubmit()
+  await h.done
   assert.deepEqual(h.calls,[
-    ["POST","/api/session/ses_a/model",{model:{providerID:"new",id:"org/model"}},{server:"remote"}],
     ["POST","/api/session/ses_a/compact",{delivery:"queue"},{server:"remote"}],
+    ["POST","/api/session/ses_a/model",{model:{providerID:"new",id:"org/model"}},{server:"remote"}],
+    ["POST","/api/session/ses_a/command",{name:"review",text:"local",delivery:"steer"},{server:"remote"}],
   ])
+})
+
+test("pending choices stay with the draft across hot reloads and can be cleared", async () => {
+  const editors = []
+  const h = setup({},editors)
+  h.field().editor.SetText("/model second/org/next#max")
+  h.field().onSubmit()
+  h.field().editor.SetText("draft")
+  h.session = {...h.session,id:"ses_b"}
+  assert.equal(h.button("Next ×"),undefined)
+  assert.deepEqual(h.calls,[])
+  const reloaded = setup({},editors,h.save())
+  reloaded.session.serverId = "local"
+  assert.equal(reloaded.button("Next ×"),undefined)
+  reloaded.session.serverId = "remote"
+  reloaded.button("Next ×").onPress()
+  assert.equal(reloaded.field().editor.Text(),"draft")
+  reloaded.button("Steer").onPress()
+  await reloaded.done
+  assert.deepEqual(reloaded.calls.map(c=>c[1]),["/api/session/ses_a/prompt"])
+})
+
+test("Force interrupts before changing the model and waits for success on the original tab", async () => {
+  const h = setup()
+  let finish
+  h.updateModel = () => new Promise(resolve=>finish=resolve)
+  h.field().editor.SetText("/model second/org/next#max")
+  h.field().onSubmit()
+  h.field().editor.SetText("continue")
+  h.ok = false
+  h.button("Force").onPress()
+  await h.done
+  assert.equal(h.calls.length,1)
+  assert.ok(h.button("Next ×"))
+  h.ok = true
+  h.button("Force").onPress()
+  await Promise.resolve()
+  assert.equal(h.calls.length,3)
+  h.session = {...h.session,id:"ses_b",serverId:"local"}
+  finish({ok:true})
+  await h.done
+  assert.deepEqual(h.calls.slice(1),[
+    ["POST","/api/session/ses_a/interrupt?resume=false",undefined,{server:"remote"}],
+    ["POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next",variant:"max"}},{server:"remote"}],
+    ["POST","/api/session/ses_a/prompt",{text:"continue",delivery:"steer"},{server:"remote"}],
+  ])
+})
+
+test("failed updates block delivery; retry skips an already applied model", async () => {
+  const h = setup()
+  h.field().editor.SetText("/model first/org/example#low")
+  h.field().onSubmit()
+  h.field().editor.SetText("retry")
+  h.ok = false
+  h.button("Queue").onPress()
+  await h.done
+  assert.deepEqual(h.calls.map(c=>c[1]),["/api/session/ses_a/model"])
+  assert.equal(h.field().editor.Text(),"retry")
+  assert.ok(h.button("Next ×"))
+  h.updateModel = async () => ({ok:true})
+  h.button("Queue").onPress()
+  await h.done
+  assert.equal(h.field().editor.Text(),"retry")
+  assert.ok(h.button("Next ×"))
+  h.session.variant = "low"
+  h.ok = true
+  h.button("Queue").onPress()
+  await h.done
+  assert.equal(h.button("Next ×"),undefined)
+  assert.deepEqual(h.calls.map(c=>c[1].split("/").pop()),["model","model","prompt","prompt"])
 })
