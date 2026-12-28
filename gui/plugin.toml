@@ -1,0 +1,7 @@
+id = "subagent-bar"
+name = "Subquery"
+version = "1.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Send messages and commands or change the model in the active session."
+capabilities = ["server-write"]
