@@ -128,10 +128,13 @@ test("cancelled, hidden and stale agent choices cannot update a session", async 
   assert.ok(h.calls.every(call=>call[0]==="GET"))
 })
 
-test("the vertical stack stays visible before, during and after a run", async () => {
+test("the button stack stays bottom-aligned before, during and after a run", async () => {
   const h = setup()
   const checkStack = () => {
-    const stack = h.bar()[1]
+    const bar = h.bar()
+    assert.equal(bar.style.direction,"row")
+    assert.equal(bar.style.align,"end")
+    const stack = bar[1]
     assert.equal(stack.style.direction,"col")
     assert.deepEqual(stack.map(x=>x.text),["Steer","Force"])
     assert.equal(stack[0].icon,"arrow-up")

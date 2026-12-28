@@ -598,7 +598,7 @@ export default plugin.defineWindow((ctx) => {
           ]),
         ])
         const bar = ui.frame({
-          direction: "row", align: "center", w: "full", maxW: childSlot ? undefined : 720,
+          direction: "row", align: "end", w: "full", maxW: childSlot ? undefined : 720,
           keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
           gap: 8, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
         }, [
