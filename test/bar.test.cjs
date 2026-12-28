@@ -5,7 +5,8 @@ const ts = require("typescript")
 const source = fs.readFileSync(`${__dirname}/../gui/init.ts`, "utf8")
 const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS })
 
-function setup(options = {}) {
+function setup(options = {}, editors = [], hotState) {
+  let editorIndex = 0
   const ui = { frame: (style, rows = []) => Object.assign(rows, {style}), row: (_, items) => items,
     field: x => x, button: x => x, badge: x => x, select:x=>x,
     col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
@@ -25,6 +26,7 @@ function setup(options = {}) {
         {providerID:"second",id:"org/next",variants:[{id:"max"}]},
       ]}}
       h.calls.push(args)
+      if (args[1].endsWith("/interrupt?resume=false") && h.interrupt) return h.interrupt()
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choice } },
@@ -35,10 +37,12 @@ function setup(options = {}) {
     options,
     GetService: k => services[k], AddSlot: s => h.slots[s.at] = s, AddCommand: c => h.toggle = c.run,
     AddSetting: s => h.setting = s, AddPopover: spec=>h.popup=spec,
+    BindHotState(save, load) { h.save = save; if (hotState) load(hotState) },
     CreateSignal: () => ({Fire(){}, Version:()=>1}),
     CreateEditor() {
-      let text = ""
-      return { Text: () => text, SetText: v => text = v, Version: () => 1, Focus() {} }
+      const i = editorIndex++
+      editors[i] ??= ""
+      return { Text: () => editors[i], SetText: v => editors[i] = v, Version: () => 1, Focus() {} }
     },
   }
   new Function("require","exports","task",code)(
@@ -47,13 +51,93 @@ function setup(options = {}) {
   h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
-  h.button = label => h.bar()[1].find(x=>x.text===label)
-  h.openModels = () => h.bar()[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
-  h.field = () => h.bar()[1].find(x=>x.multiline)
+  h.button = label => [...h.bar()[1].items,...h.bar()[0].items[1]].find(x=>x.text===label)
+  h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
+  h.field = () => h.bar()[0].items[1].find(x=>x.multiline)
   h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
   h.reasoning = () => h.picker()[3].map(x=>x.style)
   return h
 }
+
+test("busy actions stack vertically; empty drafts and idle sessions cannot force", () => {
+  const h = setup()
+  assert.deepEqual(h.bar()[1].items.map(x=>x.text),["Queue","Steer","Force"])
+  assert.equal(h.button("Force").disabled,true)
+  h.button("Force").onPress()
+  assert.equal(h.calls.length,0)
+  h.session.busy = false
+  assert.deepEqual(h.bar()[1].items.map(x=>x.text),["Send"])
+})
+
+test("Force awaits stop, ignores double presses and steers the original session after tab switch", async () => {
+  const h = setup()
+  let finish
+  h.interrupt = () => new Promise(resolve=>finish=resolve)
+  h.field().editor.SetText("change direction")
+  const force = h.button("Force")
+  force.onPress()
+  force.onPress()
+  assert.deepEqual(h.calls,[["POST","/api/session/ses_a/interrupt?resume=false",undefined,{server:"remote"}]])
+  const original = h.session
+  h.session = {...original,id:"ses_other",serverId:"local"}
+  h.field().editor.SetText("different draft")
+  finish({ok:true})
+  await h.done
+  assert.equal(h.calls.length,2)
+  assert.deepEqual(h.calls[1],["POST","/api/session/ses_a/prompt",
+    {text:"change direction",delivery:"steer"},{server:"remote"}])
+  assert.equal(h.field().editor.Text(),"different draft")
+  h.session = original
+  assert.equal(h.field().editor.Text(),"")
+})
+
+test("Force stops on interrupt failure and keeps the message on send failure", async () => {
+  const h = setup()
+  h.field().editor.SetText("/review local")
+  h.ok = false
+  h.button("Force").onPress()
+  await h.done
+  assert.equal(h.calls.length,1)
+  assert.equal(h.field().editor.Text(),"/review local")
+  h.interrupt = async () => ({ok:true})
+  h.button("Force").onPress()
+  await h.done
+  assert.deepEqual(h.calls[2],["POST","/api/session/ses_a/command",
+    {name:"review",text:"local",delivery:"steer"},{server:"remote"}])
+  assert.equal(h.field().editor.Text(),"/review local")
+})
+
+test("legacy editor slots start empty; legitimate model-like text is never stripped", () => {
+  const oldModel = "opencode-go/deepseek-v4.1-flash"
+  const editors = ["prior search", oldModel, "another tab's message"]
+  const h = setup({},editors)
+  assert.equal(h.field().editor.Text(),"")
+  assert.equal(h.button("Steer").disabled,true)
+  h.field().onSubmit()
+  assert.deepEqual(h.calls,[])
+  h.field().editor.SetText(oldModel)
+  h.session = {...h.session,id:"ses_b"}
+  assert.equal(h.field().editor.Text(),"")
+  h.session = {...h.session,id:"ses_a"}
+  assert.equal(h.field().editor.Text(),oldModel)
+})
+
+test("hot reload restores native fields by owner even if the tab order changes", () => {
+  const editors = []
+  const h = setup({},editors)
+  h.field().editor.SetText("first")
+  h.session = {...h.session,id:"ses_b"}
+  h.field().editor.SetText("second")
+  const state = h.save()
+  assert.deepEqual(state.messageOwnersV1,["remote:ses_a","remote:ses_b"])
+  const reloaded = setup({},editors,state)
+  reloaded.session = {...h.session}
+  assert.equal(reloaded.field().editor.Text(),"second")
+  reloaded.session = {...h.session,serverId:"local"}
+  assert.equal(reloaded.field().editor.Text(),"")
+  reloaded.session = {...h.session,id:"ses_a"}
+  assert.equal(reloaded.field().editor.Text(),"first")
+})
 
 test("one bar per tab; reserve side panels and reclaim insets on narrow windows", () => {
   const h = setup()

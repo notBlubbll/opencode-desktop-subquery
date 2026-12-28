@@ -15,13 +15,14 @@ Desktop loads the TypeScript directly. No build, external service, or API key is
 OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
 - **Send** or **Ctrl+Enter** (**Cmd+Enter** on macOS) submits the message. Enter inserts a newline. **Steer** delivers before the next model call; **Queue** waits until the current work finishes.
+- **Force** interrupts a running session and sends your draft as steering input after the stop request succeeds. It targets the original session even if you switch tabs during the interruption. It can stop running tools. An empty field cannot interrupt a session, and Ctrl+Enter always uses ordinary steering. If delivery fails after the stop, the session may remain idle and the draft stays available.
 - Click **/** to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.
 - **`/compact`** requests a summary of the session history. It accepts no arguments.
 - **Click the model name** or use **`/model`** to open the searchable picker. Recent shows the active model, previous Subquery choices, and models from open tabs on this server. Other models are grouped by provider. Select a row or press Enter to use the first match.
 - **Reasoning:** the row along the bottom shows the current model's supported levels. Click a level to apply it immediately. Click the highlighted level again to restore the default. Recent choices include their reasoning level. To adjust a newly selected model, reopen the picker.
 - **`/model provider/model#variant`** applies the change directly. Model changes are immediate, even while the agent is busy. An in-flight model call continues on its original model.
 
-Drafts stay in memory per window, server, and session. Picking a model or reasoning level leaves your message untouched. If a request fails, check the session before retrying. Reloading the plugin clears drafts.
+Drafts stay in memory per window, server, and session. Picking a model or reasoning level leaves your message untouched. If a request fails, check the session before retrying. On hot reload, Subquery restores the session associated with each editor. The first upgrade from a version before 1.4.1 clears unassigned fields to prevent old text from appearing in another tab.
 
 ## Development
 

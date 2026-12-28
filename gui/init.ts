@@ -67,6 +67,29 @@ export default plugin.defineWindow((ctx) => {
   const toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   const drafts = new Map<string, Draft>()
+  // Desktop retains native editors by creation index across reloads. Slot 0
+  // is the search field. Restore the owners of the subsequent slots in order
+  // before the first render, even when a different tab is now active.
+  ctx.BindHotState<{ messageOwnersV1: string[] }>(
+    () => ({ messageOwnersV1: Array.from(drafts.keys()) }),
+    state => {
+      for (const key of state?.messageOwnersV1 ?? []) {
+        drafts.set(key, { message: ctx.CreateEditor(), pending: false })
+      }
+    },
+  )
+
+  function draftFor(key: string): Draft {
+    const existing = drafts.get(key)
+    if (existing) return existing
+    const message = ctx.CreateEditor()
+    // An initial value passed to CreateEditor won't overwrite a reused slot.
+    // Older builds stored model IDs here. Never adopt text of unknown origin.
+    if (message.Text() !== "") message.SetText("")
+    const draft = { message, pending: false }
+    drafts.set(key, draft)
+    return draft
+  }
   let regular = false
   let picker: { key: string; selected: string; variant: string; width: number; height: number
     recent: string[]; choose: (ref: string) => void } | undefined
@@ -260,10 +283,7 @@ export default plugin.defineWindow((ctx) => {
           (props.sessionId && props.sessionId !== session.id)) return null
       const { id, serverId, parentId, directory, busy, variant } = session
       const key = `${serverId}:${id}`
-      if (!drafts.has(key)) drafts.set(key, {
-        message: ctx.CreateEditor(), pending: false,
-      })
-      const draft = drafts.get(key)!
+      const draft = draftFor(key)
       const { message } = draft
       const current = modelName(session)
       const ref = current.split("#")[0]
@@ -303,8 +323,10 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
-      async function post(path: string, body: object) {
-        if (!active()) return false
+      async function post(path: string, body: object, afterInterrupt = false) {
+        // After stopping, finish the operation on the original server/session
+        // even if focus has moved. Never resolve a new destination here.
+        if (!afterInterrupt && !active()) return false
         const result = await server.RequestAsync("POST", `/api/session/${id}/${path}`, body, { server: serverId })
         if (!result.ok) toast.Error(`Could not update ${name}`, result.status
           ? `HTTP ${result.status}. Your draft was kept.`
@@ -378,7 +400,7 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
-      function send(delivery: "steer" | "queue") {
+      function send(mode: "steer" | "queue" | "force") {
         const text = message.Text()
         if (!text.trim() || draft.pending || !active()) return
         if (text.trimEnd() === "/model") {
@@ -387,21 +409,35 @@ export default plugin.defineWindow((ctx) => {
           return
         }
         if (/^\/model\s/.test(text)) return applyModel(text.slice(6).trim(), text)
+        const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
+        const delivery = mode === "queue" ? "queue" : "steer"
+        let path: string
+        let body: object
+        if (command?.[1] === "compact") {
+          if (text.trimEnd() !== "/compact") {
+            toast.Info("/compact takes no arguments")
+            return
+          }
+          path = "compact"
+          body = { delivery }
+        } else if (command) {
+          path = "command"
+          body = { name: command[1], text: text.slice(command[0].length), delivery }
+        } else {
+          path = "prompt"
+          body = { text: text.startsWith("//") ? text.slice(1) : text, delivery }
+        }
         run(async () => {
-          const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
-          let ok: boolean
-          if (command?.[1] === "compact") {
-            if (text.trimEnd() !== "/compact") {
-              toast.Info("/compact takes no arguments")
+          if (mode === "force") {
+            if (!active()) return
+            const stop = await server.RequestAsync("POST", `/api/session/${id}/interrupt?resume=false`,
+              undefined, { server: serverId })
+            if (!stop.ok) {
+              toast.Error(`Could not interrupt ${name}`, "Nothing was sent. Your draft was kept.")
               return
             }
-            ok = await post("compact", { delivery })
-          } else if (command) {
-            ok = await post("command", { name: command[1], text: text.slice(command[0].length), delivery })
-          } else {
-            ok = await post("prompt", { text: text.startsWith("//") ? text.slice(1) : text, delivery })
           }
-          if (!ok) return
+          if (!await post(path, body, mode === "force")) return
           if (message.Text() === text) message.SetText("")
           toast.Show({ title: `${delivery === "queue" ? "Queued for" : "Sent to"} ${name}`, duration: 2 })
         })
@@ -410,11 +446,10 @@ export default plugin.defineWindow((ctx) => {
       return view.Memo("follow-up", version, () => {
         const locked = !writable || draft.pending
         const disabled = locked || !message.Text().trim()
+        const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
+        const stacked = busy && !modelCommand
         const row = { w: "full", align: "center", gap: 6 } as const
-        const bar = ui.frame({
-          direction: "col", w: "full", maxW: childSlot ? undefined : 720, gap: 6, px: compact ? 6 : 12, py: 8,
-          fill: "bg-base", radius: 10, shadow: "raised",
-        }, [
+        const composer = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, [
           ui.row(row, [
             ...compact ? [] : [ui.badge({ text: name, variant: "accent", maxW: 150 })],
             ui.frame({ key: "subquery-models", direction: "row", h: 28, gap: 6, px: 10,
@@ -433,9 +468,23 @@ export default plugin.defineWindow((ctx) => {
               multiline: true, readOnly: draft.pending,
               placeholder: writable ? `Message ${name} or /command · Ctrl+Enter` : "Server offline or read-only",
               onSubmit: view.Handler(() => send("steer")) }),
-            ...busy && !/^\/model(?:\s|$)/.test(message.Text()) ? [ui.button({ text: "Queue", variant: "outline", disabled,
-              onPress: view.Handler(() => send("queue")) })] : [],
-            ui.button({ text: /^\/model(?:\s|$)/.test(message.Text()) ? "Model" : busy ? "Steer" : "Send", variant: "primary", disabled,
+          ]),
+        ])
+        const bar = ui.frame({
+          direction: "row", align: "center", w: "full", maxW: childSlot ? undefined : 720,
+          gap: 8, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
+        }, [
+          composer,
+          ui.col({ w: 68, gap: 4 }, stacked ? [
+            ui.button({ w: "full", h: 26, size: "small", text: "Queue", variant: "outline", disabled,
+              onPress: view.Handler(() => send("queue")) }),
+            ui.button({ w: "full", h: 26, size: "small", text: "Steer", variant: "primary", disabled,
+              onPress: view.Handler(() => send("steer")) }),
+            ui.button({ w: "full", h: 26, size: "small", text: "Force", variant: "danger", disabled,
+              help: "Interrupt the current run, then send this message immediately",
+              onPress: view.Handler(() => send("force")) }),
+          ] : [
+            ui.button({ w: "full", text: modelCommand ? "Model" : "Send", variant: "primary", disabled,
               onPress: view.Handler(() => send("steer")) }),
           ]),
         ])
