@@ -7,27 +7,33 @@ const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.M
 
 function setup() {
   const ui = { frame: (style, rows) => Object.assign(rows.flat(), {style}), row: (_, items) => items,
-    field: x => x, button: x => x, badge: x => x }
+    field: x => x, button: x => x, badge: x => x, select:x=>x,
+    col:(_,items)=>items, virtualList:x=>x, text:text=>({text}) }
   const h = {
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
       providerId: "first", modelId: "org/example", variant: "high", busy: true },
-    calls: [], ok: true, live: true, choice: null, slots: {}, left: 366, right: 0, width: 1200,
+    calls: [], ok: true, live: true, choice: null, slots: {}, right: 0, width: 1200,
   }
   const services = {
     Layout: { Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
-    Store: { Value: () => ({Get:()=>h.left, Set:v=>h.left=v}) },
-    Sessions: { Routed: () => h.session },
+    Store: { Value: (_,initial) => ({Get:()=>h.left ?? initial, Set:v=>h.left=v}) },
+    Sessions: { Routed: () => h.session, RoutedChanged: {Connect: fn=>h.routeChanged=fn} },
+    Popover: { Open: spec=>h.open=spec, Close: ()=>h.open=null },
     Server: { IsLive: () => h.live, CanWrite: () => true, RequestAsync: async (...args) => {
+      if (args[1] === "/api/model") return {ok:true,json:{data:[
+        {providerID:"first",id:"org/example",variants:[{id:"low"},{id:"high"}]},
+        {providerID:"second",id:"org/next",variants:[{id:"max"}]},
+      ]}}
       h.calls.push(args)
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choice } },
-    Models: { List: () => [{providerId:"second",modelId:"org/next"}] },
+    Models: { List: () => [{providerId:"second",modelId:"org/next"}, {providerId:"first",modelId:"org/example"}] },
     Toast: { Show() {}, Info() {}, Error(title) { h.error = title } },
   }
   const ctx = {
     GetService: k => services[k], AddSlot: s => h.slots[s.at] = s, AddCommand: c => h.toggle = c.run,
-    AddSetting: s => h.setting = s,
+    AddSetting: s => h.setting = s, AddPopover: spec=>h.popup=spec,
     CreateSignal: () => ({Fire(){}, Version:()=>1}),
     CreateEditor() {
       let text = ""
@@ -41,7 +47,8 @@ function setup() {
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.button = label => h.render().find(x=>x.text===label)
   h.field = () => h.render().find(x=>x.multiline)
-  h.model = () => h.render().find(x=>x.editor && !x.multiline).editor
+  h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
+  h.reasoning = () => h.render().find(x=>x.options)
   return h
 }
 
@@ -50,12 +57,12 @@ test("one bar per tab; reserve side panels and reclaim insets on narrow windows"
   h.width = 1608
   h.right = 496
   assert.equal(h.render("composer.before"),null)
-  assert.equal(h.render().style.pl,378)
-  assert.equal(h.render().style.pr,516)
+  assert.equal(h.render().style.pl,346)
+  assert.equal(h.render().style.pr,521)
   h.right = 0
-  assert.equal(h.render().style.pr,12)
+  assert.equal(h.render().style.pr,8)
   h.width = 600
-  assert.equal(h.render().style.pl,12)
+  assert.equal(h.render().style.pl,0)
   h.session.parentId = undefined
   h.toggle()
   assert.equal(h.render("window.bottom"),null)
@@ -105,34 +112,54 @@ test("literal slash and failed delivery preserve the original draft", async () =
   assert.equal(h.field().editor.Text(),"//review")
 })
 
-test("model is prefilled; Browse only stages, Apply changes model without prompting", async () => {
+test("model dropdown opens up, searches and applies without prompting", async () => {
   const h = setup()
-  h.field().editor.SetText("unsent")
-  h.button("first/org/example#high").onPress()
-  assert.equal(h.model().Text(),"first/org/example#high")
-  h.choice = "second/org/next"
-  h.button("Browse").onPress()
   await h.done
-  assert.equal(h.model().Text(),h.choice)
-  assert.equal(h.menu.items[0].children[0].id,h.choice)
-  h.field().onSubmit()
+  h.field().editor.SetText("unsent")
+  h.button("first/org/example").onPress()
+  assert.equal(h.open.side,"top")
+  assert.match(h.picker()[1].renderRow(0).text,/✓ org\/example/)
+  h.picker()[0].editor.SetText("second")
+  assert.equal(h.picker()[1].count,1)
   assert.equal(h.calls.length,0)
-  h.model().SetText("second/org/next#low")
-  h.button("Apply").onPress()
+  h.picker()[1].renderRow(0).onPress()
   await h.done
   assert.deepEqual(h.calls,[["POST","/api/session/ses_a/model",
-    {model:{providerID:"second",id:"org/next",variant:"low"}},{server:"remote"}]])
+    {model:{providerID:"second",id:"org/next"}},{server:"remote"}]])
   assert.equal(h.field().editor.Text(),"unsent")
 })
 
-test("invalid models and cancelled changes never write", () => {
+test("reasoning picker follows the active model, rejects stale choices and supports reset", async () => {
   const h = setup()
-  h.button("first/org/example#high").onPress()
+  await h.done
+  const first = h.reasoning()
+  assert.equal(first.value,"high")
+  assert.deepEqual(first.options.map(x=>x.value),["default","low","high"])
+  first.onChange({value:"max"})
+  assert.equal(h.calls.length,0)
+  first.onChange({value:"low"})
+  await h.done
+  assert.deepEqual(h.calls[0][2],{model:{providerID:"first",id:"org/example",variant:"low"}})
+  h.session = {...h.session,providerId:"second",modelId:"org/next",variant:"max"}
+  first.onChange({value:"low"})
+  assert.equal(h.calls.length,1)
+  assert.deepEqual(h.reasoning().options.map(x=>x.value),["default","max"])
+  h.reasoning().onChange({value:"default"})
+  await h.done
+  assert.deepEqual(h.calls[1][2],{model:{providerID:"second",id:"org/next"}})
+})
+
+test("invalid models and stale dropdowns never write", () => {
+  const h = setup()
+  h.button("first/org/example").onPress()
+  const stale = h.picker()[1].renderRow(1)
+  h.session = {...h.session,id:"ses_other"}
+  h.routeChanged()
+  stale.onPress()
   for (const bad of ["provider/", "x/y#", "missing", "/empty", "no spaces/model"]) {
-    h.model().SetText(bad)
-    h.button("Apply").onPress()
+    h.field().editor.SetText(`/model ${bad}`)
+    h.field().onSubmit()
   }
-  h.button("Cancel").onPress()
   assert.equal(h.calls.length,0)
 })
 

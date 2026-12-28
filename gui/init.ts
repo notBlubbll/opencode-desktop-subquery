@@ -3,9 +3,16 @@ import ui from "@opencode/ui"
 
 type Draft = {
   message: Editor
-  model: Editor
-  editing: boolean
   pending: boolean
+}
+
+type CatalogModel = {
+  id: string
+  providerID: string
+  type?: string
+  enabled?: boolean
+  variants?: { id: string }[]
+  capabilities?: { reasoning?: { effort?: string[] } }
 }
 
 function modelName(session: Session) {
@@ -29,11 +36,102 @@ export default plugin.defineWindow((ctx) => {
   const models = ctx.GetService("Models")
   const menu = ctx.GetService("Menu")
   const layout = ctx.GetService("Layout")
-  const leftInset = ctx.GetService("Store").Value("left-inset", 366)
+  const leftInset = ctx.GetService("Store").Value("left-inset", 346)
+  const popover = ctx.GetService("Popover")
+  const filter = ctx.CreateEditor()
   const toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   const drafts = new Map<string, Draft>()
   let regular = false
+  let picker: { key: string; selected: string; choose: (ref: string) => void } | undefined
+  let scope = ""
+  let attempt = 0
+  let levels = new Map<string, string[]>()
+  let loading = false
+  let failed = false
+
+  function loadLevels(refresh = false) {
+    const tab = sessions.Routed()
+    if (!tab) return
+    const next = `${tab.serverId}:${tab.directory}`
+    if (scope === next && (!refresh || loading)) return
+    if (scope !== next) levels.clear()
+    scope = next
+    const token = ++attempt
+    loading = true
+    failed = false
+    changed.Fire()
+    task.spawn(async () => {
+      try {
+        const result = await server.RequestAsync<{data: CatalogModel[]}>("GET", "/api/model", undefined,
+          { server: tab.serverId, directory: tab.directory })
+        if (token !== attempt) return
+        if (!result.ok || !result.json?.data) { failed = true; return }
+        const catalog = new Map<string, string[]>()
+        for (const item of result.json.data) {
+          if (item.enabled === false || (item.type && item.type !== "chat")) continue
+          const variants = (item.variants ?? []).map(v => v.id)
+          catalog.set(`${item.providerID}/${item.id}`, variants.length ? variants :
+            (item.capabilities?.reasoning?.effort ?? []))
+        }
+        levels = catalog
+      } catch {
+        if (token === attempt) failed = true
+      } finally {
+        if (token === attempt) { loading = false; changed.Fire() }
+      }
+    })
+  }
+  sessions.RoutedChanged.Connect(() => {
+    if (picker) { picker = undefined; popover.Close() }
+    loadLevels()
+  })
+  loadLevels()
+
+  ctx.AddPopover({
+    id: "models", title: "Select model", width: 380,
+    render(view) {
+      const state = picker
+      if (!state) return null
+      const version = `${state.key}:${state.selected}:${filter.Version()}:${changed.Version()}`
+      return view.Memo("models", version, () => {
+        const query = filter.Text().trim().toLowerCase()
+        const choices = models.List().filter(item => {
+          const ref = `${item.providerId}/${item.modelId}`
+          return (!levels.size || levels.has(ref)) &&
+            `${ref} ${item.name} ${item.providerName || ""}`.toLowerCase().includes(query)
+        })
+        choices.sort((a, b) => {
+          const rank = (item: ModelEntry) => `${item.providerId}/${item.modelId}` === state.selected
+            ? 0 : state.selected.startsWith(`${item.providerId}/`) ? 1 : 2
+          return rank(a) - rank(b)
+        })
+        const choose = (item: ModelEntry) => {
+          if (picker !== state) return
+          picker = undefined
+          popover.Close()
+          const ref = `${item.providerId}/${item.modelId}`
+          if (ref !== state.selected) state.choose(ref)
+        }
+        return ui.col({ w: "full", pad: 8, gap: 6 }, [
+          ui.field({ editor: filter, key: "model-search", w: "full", clearable: true,
+            placeholder: "Search models or providers",
+            onSubmit: view.Handler(() => { if (choices.length) choose(choices[0]) }) }),
+          choices.length ? ui.virtualList({
+            key: "model-list", w: "full", h: Math.min(288, choices.length * 36),
+            count: choices.length, estimatedRowHeight: 36, version, scrollToIndex: 0,
+            renderRow(index) {
+              const item = choices[index]
+              const selected = `${item.providerId}/${item.modelId}` === state.selected
+              return ui.button({ w: "full", h: 36, variant: selected ? "neutral" : "ghost",
+                text: `${selected ? "✓ " : ""}${item.name || item.modelId} · ${item.providerId}`,
+                onPress: view.Handler(() => choose(item)) })
+            },
+          }) : ui.text("No matching models", { color: "text-weak" }),
+        ])
+      })
+    },
+  })
 
   ctx.AddSetting({
     id: "left-inset",
@@ -73,23 +171,25 @@ export default plugin.defineWindow((ctx) => {
       const { id, serverId, parentId, directory, busy } = session
       const key = `${serverId}:${id}`
       if (!drafts.has(key)) drafts.set(key, {
-        message: ctx.CreateEditor(), model: ctx.CreateEditor(), editing: false, pending: false,
+        message: ctx.CreateEditor(), pending: false,
       })
       const draft = drafts.get(key)!
-      const { message, model } = draft
+      const { message } = draft
       const current = modelName(session)
+      const ref = current.split("#")[0]
+      const variants = scope === `${serverId}:${directory}` ? levels.get(ref) ?? [] : []
       const name = session.agent || (parentId ? "subagent" : "session")
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
       // The window slot spans both sidebars. Desktop exposes the right pane's
       // width but not the session list width. Keep at least 320pt when possible.
       const right = desktop && layout.RegionOpen(id)
-        ? Math.min(Math.max(0, layout.SideWidth()) + 8, Math.max(0, width - 344)) : 0
-      const left = desktop ? Math.min(leftInset.Get(), Math.max(0, width - right - 344)) : 0
+        ? Math.min(Math.max(0, layout.SideWidth()) + 25, Math.max(0, width - 320)) : desktop ? 8 : 0
+      const left = desktop ? Math.min(leftInset.Get(), Math.max(0, width - right - 320)) : 0
       const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
       const version = [key, name, current, directory, busy, compact, left, right, writable,
-        message.Version(), model.Version(), revision].join("|")
+        message.Version(), revision].join("|")
 
       function active() {
         const tab = sessions.Routed()
@@ -133,7 +233,7 @@ export default plugin.defineWindow((ctx) => {
           const choice = await menu.OpenAsync({
             anchorKey: "subquery-commands", side: "top", label: "Session commands",
             items: [
-              { id: "model", title: "/model", detail: "Edit model" },
+              { id: "model", title: "/model", detail: "Select model" },
               { id: "compact", title: "/compact", detail: "Summarize history" },
               ...(commands ?? []).filter(c => c.name !== "model" && c.name !== "compact")
                 .map(c => ({ id: c.name, title: `/${c.name}` })),
@@ -141,7 +241,7 @@ export default plugin.defineWindow((ctx) => {
           })
           if (choice && active()) {
             if (choice === "model") {
-              editModel()
+              pickModel()
               return
             }
             if (choice === "compact" && message.Text().trim()) {
@@ -155,36 +255,15 @@ export default plugin.defineWindow((ctx) => {
       }
 
       function pickModel() {
-        run(async () => {
-          const groups = new Map<string, MenuEntry[]>()
-          const selected = model.Text().split("#")[0]
-          for (const entry of models.List()) {
-            const provider = entry.providerId
-            const ref = `${provider}/${entry.modelId}`
-            if (!groups.has(provider)) groups.set(provider, [])
-            groups.get(provider)!.push({ id: ref, title: entry.modelId, checked: ref === selected })
-          }
-          if (!groups.size) {
-            toast.Info("No models listed", "Enter a provider/model ID directly.")
-            return
-          }
-          const choice = await menu.OpenAsync({
-            anchorKey: "subquery-models", side: "top", label: "Select model",
-            items: Array.from(groups, ([title, children]) => ({ title, children })),
-          })
-          if (choice && active() && choice !== selected) model.SetText(choice)
-        })
-      }
-
-      function editModel() {
         if (!active()) return
-        model.SetText(modelName(sessions.Routed()!))
-        draft.editing = true
+        if (failed || scope !== `${serverId}:${directory}`) loadLevels(true)
+        filter.SetText("")
+        picker = { key, selected: ref, choose: value => applyModel(value) }
         changed.Fire()
+        popover.Open({ id: "models", anchorKey: "subquery-models", side: "top", align: "start", gap: 6 })
       }
 
-      function applyModel(commandText?: string) {
-        const ref = commandText ? commandText.slice(6).trim() : model.Text().trim()
+      function applyModel(ref: string, commandText?: string) {
         const parsed = parseModel(ref)
         if (!parsed) {
           toast.Info("Use provider/model or provider/model#variant")
@@ -193,7 +272,6 @@ export default plugin.defineWindow((ctx) => {
         run(async () => {
           if (await post("model", { model: parsed })) {
             if (commandText && message.Text() === commandText) message.SetText("")
-            draft.editing = false
             toast.Show({ title: `Model set to ${ref}`, duration: 3 })
           }
         })
@@ -201,13 +279,13 @@ export default plugin.defineWindow((ctx) => {
 
       function send(delivery: "steer" | "queue") {
         const text = message.Text()
-        if (!text.trim() || draft.editing || draft.pending || !active()) return
+        if (!text.trim() || draft.pending || !active()) return
         if (text.trimEnd() === "/model") {
           message.SetText("")
-          editModel()
+          pickModel()
           return
         }
-        if (/^\/model\s/.test(text)) return applyModel(text)
+        if (/^\/model\s/.test(text)) return applyModel(text.slice(6).trim(), text)
         run(async () => {
           const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
           let ok: boolean
@@ -233,42 +311,47 @@ export default plugin.defineWindow((ctx) => {
         const disabled = locked || !message.Text().trim()
         const row = { w: "full", align: "center", gap: 6 } as const
         const bar = ui.frame({
-          direction: "col", w: "full", maxW: 720, gap: 6, px: compact ? 6 : 12, py: 8,
+          direction: "col", w: "full", maxW: childSlot ? undefined : 720, gap: 6, px: compact ? 6 : 12, py: 8,
           fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 12,
         }, [
-          ui.row(row, draft.editing ? [
-            ui.button({ key: "subquery-models", text: "Browse", disabled: locked,
-              onPress: view.Handler(pickModel) }),
-            ui.field({ key: `model:${key}`, editor: model, grow: 1, shrink: true, minW: 0,
-              placeholder: "provider/model#variant", readOnly: draft.pending,
-              onSubmit: view.Handler(() => applyModel()) }),
-            ui.button({ text: "Cancel", disabled: draft.pending, variant: "ghost",
-              onPress: view.Handler(() => { draft.editing = false; changed.Fire() }) }),
-            ui.button({ text: "Apply", disabled: locked || !model.Text().trim(), variant: "primary",
-              onPress: view.Handler(() => applyModel()) }),
-          ] : [
+          ui.row(row, [
             ...compact ? [] : [ui.badge({ text: name, variant: "accent", maxW: 150 })],
-            ui.button({ text: current || "Choose model", variant: "ghost", size: "small",
-              shrink: true, minW: 0, disabled: locked,
-              onPress: view.Handler(() => { if (!draft.pending) editModel() }) }),
+            ui.button({ key: "subquery-models", text: ref || "Choose model", icon: "chevron-down",
+              variant: "ghost", size: "small", shrink: true, minW: 0, disabled: locked,
+              onPress: view.Handler(pickModel) }),
+            ui.select({ key: `reasoning:${key}:${ref}`, w: 132, value: session.variant || "default",
+              disabled: locked || !ref || (!variants.length && !session.variant),
+              options: [
+                { value: "default", label: variants.length || session.variant ? "Default" :
+                  loading ? "Loading…" : failed ? "Unavailable" : "No reasoning" },
+                ...Array.from(new Set([...variants, ...(session.variant ? [session.variant] : [])]))
+                  .filter(v => v !== "default")
+                  .map(value => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) })),
+              ],
+              onChange: view.Handler(({value}) => {
+                if (!value || !active() || modelName(sessions.Routed()!) !== current) return
+                if (value !== "default" && !variants.includes(value)) return
+                const next = value === "default" ? ref : `${ref}#${value}`
+                if (next !== current) applyModel(next)
+              }) }),
           ]),
           ui.row(row, [
             ui.button({ key: "subquery-commands", text: "/", variant: "outline",
-              disabled: locked || draft.editing, onPress: view.Handler(pickCommand) }),
+              disabled: locked, onPress: view.Handler(pickCommand) }),
             ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: 128,
               multiline: true, readOnly: draft.pending,
               placeholder: writable ? `Message ${name} or /command · Ctrl+Enter` : "Server offline or read-only",
               onSubmit: view.Handler(() => send("steer")) }),
-            ...busy && !/^\/model(?:\s|$)/.test(message.Text()) ? [ui.button({ text: "Queue", variant: "outline", disabled: disabled || draft.editing,
+            ...busy && !/^\/model(?:\s|$)/.test(message.Text()) ? [ui.button({ text: "Queue", variant: "outline", disabled,
               onPress: view.Handler(() => send("queue")) })] : [],
-            ui.button({ text: /^\/model(?:\s|$)/.test(message.Text()) ? "Model" : busy ? "Steer" : "Send", variant: "primary", disabled: disabled || draft.editing,
+            ui.button({ text: /^\/model(?:\s|$)/.test(message.Text()) ? "Model" : busy ? "Steer" : "Send", variant: "primary", disabled,
               onPress: view.Handler(() => send("steer")) }),
           ]),
         ])
         if (!childSlot) return bar
         return ui.frame({
           direction: "col", w: "full", align: "center",
-          pl: left + 12, pr: right + 12, pb: 8,
+          pl: left, pr: right, pb: 8,
         }, [bar])
       })
   }
