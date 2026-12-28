@@ -231,7 +231,13 @@ export default plugin.defineWindow((ctx) => {
     loadLevels()
   })
   sessions.Changed.Connect(tab => {
-    if (armed && !tab.busy && armed.key === `${tab.serverId}:${tab.id}`) disarm()
+    const key = `${tab.serverId}:${tab.id}`
+    if (armed && !tab.busy && armed.key === key) disarm()
+    const draft = drafts.get(key)
+    if (draft?.nextModel && draft.nextModel === modelName(tab)) {
+      draft.nextModel = undefined
+      changed.Fire()
+    }
   })
   loadLevels()
 
@@ -407,7 +413,8 @@ export default plugin.defineWindow((ctx) => {
       const side = desktop && layout.RegionOpen(id) ? layout.SideWidth() : 0
       const right = desktop ? ROW_INSET + (side > 0 ? side + ROW_GAP : 0) : 0
       const left = desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
-      const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
+      const available = (width ?? 800) - left - right
+      const compact = available < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
       const bottom = bottomToolbar.Get()
       const version = [key, name, current, selection, modelTitle, directory, busy, compact, left, right, width, writable, bottom,
@@ -620,6 +627,23 @@ export default plugin.defineWindow((ctx) => {
         changed.Fire()
       }
 
+      async function applyModel(value: string, before: string, continuing = false) {
+        const model = parseModel(value)
+        if (!model || !await post("model", { model }, continuing)) return false
+        history.set(serverId, Array.from(new Set([value, before, ...(history.get(serverId) ?? [])])).slice(0, 8))
+        return true
+      }
+
+      function changeModelOnly() {
+        if (!active() || draft.nextModel !== selection || selection === current ||
+            modelName(sessions.Routed()!) !== current) return
+        run(async () => {
+          if (!await applyModel(selection, current)) return
+          if (draft.nextModel === selection) draft.nextModel = undefined
+          popup(`Model changed for ${name}`, "success")
+        })
+      }
+
       function send(mode: "steer" | "force") {
         const text = message.Text()
         if ((!text.trim() && !draft.files.length) || draft.pending || !active()) return
@@ -678,11 +702,7 @@ export default plugin.defineWindow((ctx) => {
               return
             }
           }
-          if (nextModel && nextModel !== before) {
-            const model = parseModel(nextModel)
-            if (!model || !await post("model", { model }, true)) return
-            history.set(serverId, Array.from(new Set([nextModel, before, ...(history.get(serverId) ?? [])])).slice(0, 8))
-          }
+          if (nextModel && nextModel !== before && !await applyModel(nextModel, before, true)) return
           if (!await post(path, body, true)) return
           draft.files = []
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
@@ -733,6 +753,22 @@ export default plugin.defineWindow((ctx) => {
             help: confirming ? confirmHelp : busy ? forceHelp : "No running task to interrupt",
             onPress: view.Handler(() => send("force")) }),
         ])
+        const modelButtons = selection !== current ? [
+          ui.button({ key: "clear-model", text: "Next ×", size: "small", variant: "outline", disabled: locked,
+            help: "Selected for the next send. Click to keep the session’s current model.",
+            onPress: view.Handler(() => {
+              if (!draft.pending && active() && draft.nextModel === selection) {
+                disarm()
+                draft.nextModel = undefined
+                changed.Fire()
+              }
+            }) }),
+          ui.button({ key: "change-model", text: "Change model", size: "small", variant: "outline", disabled: locked,
+            help: "Apply the model and reasoning level without sending a message or interrupting the run.",
+            onPress: view.Handler(changeModelOnly) }),
+        ] : []
+        // Keep both actions together when the pickers and delivery controls need the full row.
+        const separate = modelButtons.length > 0 && available < (bottom ? 510 : 390)
         // Desktop 2.6.7: session-view/src/composer/view.rs, toolbar_frame.
         // add_menu::trigger and opencode-pickers/src/chrome.rs::ghost_with.
         const chevron = () => ui.icon("chevron-down", { size: bottom ? 16 : 12, color: bottom ? "icon-weak" : "icon-base" })
@@ -763,15 +799,11 @@ export default plugin.defineWindow((ctx) => {
               !!selected?.variant && !(bottom && compact) && ui.text(effortLabel(selected.variant), { color: "text-weak", size: 13 }),
               chevron(),
             ]),
-            !!draft.nextModel && ui.button({
-              key: "clear-model", text: "Next ×", size: "small", variant: "outline", disabled: locked,
-              help: "Selected for the next send. Click to keep the session’s current model.",
-              onPress: view.Handler(() => {
-                if (!draft.pending && active()) { disarm(); draft.nextModel = undefined; changed.Fire() }
-              }),
-            }),
+            ...(separate ? [] : modelButtons),
             ...(bottom ? [ui.frame({ grow: 1, minW: 0 }), actions] : []),
         ])
+        const controls = separate ? [toolbar, ui.row({ key: "model-actions", align: "center",
+          gap: 4, px: bottom ? 8 : 0, pb: bottom ? 8 : 0 }, modelButtons)] : [toolbar]
         const files = draft.files.length ? [ui.frame({ key: "files", direction: "row", w: "full",
           px: bottom ? 10 : 0, gap: 4, scrollX: true, pb: 4 }, draft.files.map(file =>
           ui.frame({ key: file.uri, direction: "row", align: "center", maxW: 208, gap: 5, h: 26,
@@ -821,7 +853,7 @@ export default plugin.defineWindow((ctx) => {
           }),
           gap: bottom ? 0 : 6, px: bottom ? 0 : compact ? 6 : 12, pt: bottom ? INPUT_TOP : 8, pb: bottom ? 0 : 8,
           fill: "bg-base", radius: 10, shadow: "raised",
-        }, bottom ? [...files, input, toolbar] : [toolbar, ...files, input])
+        }, bottom ? [...files, input, ...controls] : [...controls, ...files, input])
         if (!childSlot) return bar
         return ui.frame({
           direction: "col", w: "full", align: "center",

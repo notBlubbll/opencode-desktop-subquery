@@ -104,7 +104,8 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   h.button = label => {
     const row = h.input(), toolbar = h.toolbar()
     const actions = [...row,...toolbar].find(x=>x?.style?.key==="delivery")
-    return [...actions,...(row[0].items ?? []),...toolbar].find(x=>x?.text===label)
+    const modelActions = h.bar().find(x=>x.style.key==="model-actions") ?? []
+    return [...actions,...(row[0].items ?? []),...toolbar,...modelActions].find(x=>x?.text===label)
   }
   h.openModels = () => h.toolbar().find(x=>x?.style?.key==="subquery-models").style.onPress()
   h.agent = () => h.toolbar().find(x=>x?.style?.key==="subquery-agents").style
@@ -628,6 +629,89 @@ test("literal slash and failed delivery preserve the original draft", async () =
   assert.deepEqual(h.calls[0][2],{text:"/review",delivery:"steer"})
   assert.ok(h.error)
   assert.equal(h.field().editor.Text(),"//review")
+})
+
+test("Change model applies a reasoning-only change on a busy tab with an empty draft", async () => {
+  const h = setup({},[],undefined,new Map())
+  await h.done
+  assert.equal(h.button("Change model"),undefined)
+  h.openModels()
+  h.reasoning()[0].onPress()
+  assert.deepEqual(h.calls,[])
+  assert.deepEqual(h.toolbar().slice(3,5).map(x=>x.text),["Next ×","Change model"])
+  assert.equal(h.button("Queue").disabled,true)
+  const change = h.button("Change model")
+  assert.equal(change.disabled,false)
+  change.onPress()
+  await h.done
+  change.onPress()
+  assert.deepEqual(h.calls,[
+    ["POST","/api/session/ses_a/model",{model:{providerID:"first",id:"org/example",variant:"low"}},{server:"remote"}],
+  ])
+  assert.equal(h.button("Change model"),undefined)
+  assert.equal(h.button("Next ×"),undefined)
+})
+
+test("Change model keeps the draft and files, blocks double clicks and allows retry", async () => {
+  const h = setup()
+  await h.done
+  h.session.serverId = "local"
+  h.session.busy = false
+  h.field().editor.SetText("do not send")
+  h.bar().style.onFileDrop({paths:["C:\\work\\notes.txt"]})
+  h.openModels()
+  h.picker()[1].renderRow(3).style.onPress()
+  let finish
+  h.updateModel = () => new Promise(resolve=>finish=resolve)
+  const change = h.button("Change model")
+  change.onPress()
+  change.onPress()
+  assert.equal(h.button("Change model").disabled,true)
+  assert.equal(h.button("Next ×").disabled,true)
+  assert.equal(h.calls.length,1)
+  finish({ok:false,status:409})
+  await h.done
+  assert.equal(h.button("Change model").disabled,false)
+  assert.ok(h.button("Next ×"))
+  assert.ok(h.error)
+  h.updateModel = async () => ({ok:true})
+  h.button("Change model").onPress()
+  await h.done
+  assert.equal(h.field().editor.Text(),"do not send")
+  assert.equal(h.files().length,1)
+  assert.equal(h.button("Change model"),undefined)
+  assert.equal(h.button("Next ×"),undefined)
+  assert.deepEqual(h.calls,Array(2).fill([
+    "POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next"}},{server:"local"},
+  ]))
+  h.field().onSubmit()
+  await h.done
+  assert.deepEqual(h.calls.slice(2).map(x=>x[1]),["/api/session/ses_a/prompt"])
+})
+
+test("Next ×, reselecting the original effort and external updates remove both model actions", async () => {
+  const h = setup({},[],undefined,new Map())
+  await h.done
+  h.width = 390
+  for (const reset of [
+    () => h.button("Next ×").onPress(),
+    () => { h.openModels(); h.reasoning()[1].onPress() },
+    () => { h.session.variant = "low"; h.sessionChanged(h.session) },
+  ]) {
+    h.openModels()
+    h.reasoning()[0].onPress()
+    const change = h.button("Change model")
+    assert.deepEqual(h.bar().at(-1).map(x=>x.text),["Next ×","Change model"])
+    h.session = {...h.session,id:"other"}
+    change.onPress()
+    assert.equal(h.button("Change model"),undefined)
+    h.session.id = "ses_a"
+    reset()
+    change.onPress()
+    assert.equal(h.button("Change model"),undefined)
+    assert.equal(h.button("Next ×"),undefined)
+    assert.deepEqual(h.calls,[])
+  }
 })
 
 test("model dropdown searches and stages a selection until Steer", async () => {
