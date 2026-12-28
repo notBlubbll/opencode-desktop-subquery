@@ -52,6 +52,7 @@ function setup(options = {}, editors = [], hotState) {
         {id:"Execution",mode:"subagent"},
       ]}}
       if (args[1].endsWith("/interrupt?resume=false") && h.interrupt) return h.interrupt()
+      if (args[1].endsWith("/wait")) return h.waitIdle ? h.waitIdle() : {ok:true}
       if (args[1].endsWith("/model") && h.updateModel) return h.updateModel()
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
@@ -205,9 +206,10 @@ test("Force awaits confirmation and stop, ignores extra clicks and steers the or
   h.field().editor.SetText("different draft")
   finish({ok:true})
   await h.done
-  assert.equal(h.calls.length,2)
-  assert.deepEqual(h.calls[1],["POST","/api/session/ses_a/prompt",
-    {text:"change direction",delivery:"steer"},{server:"remote"}])
+  assert.deepEqual(h.calls.slice(1),[
+    ["POST","/api/experimental/session/ses_a/wait",undefined,{server:"remote",timeout:30}],
+    ["POST","/api/session/ses_a/prompt",{text:"change direction",delivery:"steer",resume:true},{server:"remote"}],
+  ])
   assert.equal(h.field().editor.Text(),"different draft")
   h.session = original
   assert.equal(h.field().editor.Text(),"")
@@ -226,7 +228,7 @@ test("Force stops on interrupt failure and keeps the message on send failure", a
   h.button("Force").onPress()
   h.button("Force?").onPress()
   await h.done
-  assert.deepEqual(h.calls[2],["POST","/api/session/ses_a/command",
+  assert.deepEqual(h.calls[3],["POST","/api/session/ses_a/command",
     {name:"review",text:"local",delivery:"steer"},{server:"remote"}])
   assert.equal(h.field().editor.Text(),"/review local")
 })
@@ -469,10 +471,35 @@ test("pending choices stay with the draft across hot reloads and can be cleared"
   assert.deepEqual(reloaded.calls.map(c=>c[1]),["/api/session/ses_a/prompt"])
 })
 
+test("Force keeps the model and message pending if the old run does not settle", async () => {
+  const h = setup()
+  h.field().editor.SetText("/model second/org/next#max")
+  h.field().onSubmit()
+  h.field().editor.SetText("hold this")
+  let settle
+  const waiting = new Promise(resolve => {
+    h.waitIdle = () => new Promise(done => { settle = done; resolve() })
+  })
+  h.button("Force").onPress()
+  h.button("Force?").onPress()
+  await waiting
+  assert.equal(h.field().readOnly,true)
+  assert.deepEqual(h.calls.map(x=>x[1]),["/api/session/ses_a/interrupt?resume=false","/api/experimental/session/ses_a/wait"])
+  settle({ok:false,status:503})
+  await h.done
+  assert.equal(h.calls.length,2)
+  assert.match(h.error,/Could not confirm/)
+  assert.equal(h.field().editor.Text(),"hold this")
+  assert.ok(h.button("Next ×"))
+  assert.equal(h.field().readOnly,false)
+})
+
 test("Force interrupts before changing the model and waits for success on the original tab", async () => {
   const h = setup()
   let finish
-  h.updateModel = () => new Promise(resolve=>finish=resolve)
+  const updating = new Promise(resolve => {
+    h.updateModel = () => new Promise(done=>{ finish=done; resolve() })
+  })
   h.field().editor.SetText("/model second/org/next#max")
   h.field().onSubmit()
   h.field().editor.SetText("continue")
@@ -486,15 +513,16 @@ test("Force interrupts before changing the model and waits for success on the or
   h.ok = true
   h.button("Force").onPress()
   h.button("Force?").onPress()
-  await Promise.resolve()
-  assert.equal(h.calls.length,3)
+  await updating
+  assert.equal(h.calls.length,4)
   h.session = {...h.session,id:"ses_b",serverId:"local"}
   finish({ok:true})
   await h.done
   assert.deepEqual(h.calls.slice(1),[
     ["POST","/api/session/ses_a/interrupt?resume=false",undefined,{server:"remote"}],
+    ["POST","/api/experimental/session/ses_a/wait",undefined,{server:"remote",timeout:30}],
     ["POST","/api/session/ses_a/model",{model:{providerID:"second",id:"org/next",variant:"max"}},{server:"remote"}],
-    ["POST","/api/session/ses_a/prompt",{text:"continue",delivery:"steer"},{server:"remote"}],
+    ["POST","/api/session/ses_a/prompt",{text:"continue",delivery:"steer",resume:true},{server:"remote"}],
   ])
 })
 

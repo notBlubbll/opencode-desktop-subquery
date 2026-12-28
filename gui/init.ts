@@ -511,7 +511,8 @@ export default plugin.defineWindow((ctx) => {
           body = { name: command[1], text: text.slice(command[0].length), delivery }
         } else {
           path = "prompt"
-          body = { text: text.startsWith("//") ? text.slice(1) : text, delivery }
+          body = { text: text.startsWith("//") ? text.slice(1) : text, delivery,
+            ...(mode === "force" ? { resume: true } : {}) }
         }
         if (mode === "force" && !confirmForce(key, text)) return
         const nextModel = path === "compact" ? undefined : draft.nextModel
@@ -519,11 +520,19 @@ export default plugin.defineWindow((ctx) => {
         run(async () => {
           if (!active()) return
           if (mode === "force") {
-            if (!active() || !sessions.Routed()?.busy) return
+            if (!sessions.Routed()?.busy) return
             const stop = await server.RequestAsync("POST", `/api/session/${id}/interrupt?resume=false`,
               undefined, { server: serverId })
             if (!stop.ok) {
               toast.Error(`Could not interrupt ${name}`, "Nothing was sent. Your draft was kept.")
+              return
+            }
+            // Interrupt acknowledges the request before the old run finishes cleanup.
+            // Wait for settlement on the original server before starting the new run.
+            const idle = await server.RequestAsync("POST", `/api/experimental/session/${id}/wait`,
+              undefined, { server: serverId, timeout: 30 })
+            if (!idle.ok) {
+              toast.Error(`Could not confirm ${name} stopped`, "Nothing was sent. Your draft was kept.")
               return
             }
           }
