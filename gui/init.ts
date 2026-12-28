@@ -75,6 +75,12 @@ export default plugin.defineWindow((ctx) => {
   const popover = ctx.GetService("Popover")
   const filter = ctx.CreateEditor()
   const toast = ctx.GetService("Toast")
+  // Toast.Error stays open until dismissed. Give every Subquery popup a timeout.
+  function popup(title: string, variant: "default" | "success" | "error" = "default", description?: string) {
+    const duration = variant === "error" ? 5 : variant === "success" ? 2 : 3
+    toast.Show({ title, description, variant, persistent: false, duration })
+  }
+
   const changed = ctx.CreateSignal()
   const drafts = new Map<string, Draft>()
   const system = ctx.GetService("System")
@@ -367,7 +373,7 @@ export default plugin.defineWindow((ctx) => {
           try {
             await action()
           } catch {
-            toast.Error("Subquery request failed", "Check the session before retrying. Your draft was kept.")
+            popup("Subquery request failed", "error", "Check the session before retrying. Your draft was kept.")
           } finally {
             draft.pending = false
             changed.Fire()
@@ -379,7 +385,7 @@ export default plugin.defineWindow((ctx) => {
         // Once a send has started, keep every step on the original tab's target.
         if (!continuing && !active()) return false
         const result = await server.RequestAsync("POST", `/api/session/${id}/${path}`, body, { server: serverId })
-        if (!result.ok) toast.Error(`Could not update ${name}`, result.status
+        if (!result.ok) popup(`Could not update ${name}`, "error", result.status
           ? `HTTP ${result.status}. Your draft was kept.`
           : "Check the session before retrying. Your draft was kept.")
         return result.ok
@@ -391,7 +397,7 @@ export default plugin.defineWindow((ctx) => {
             "GET", "/api/agent", undefined, { server: serverId, directory })
           if (!active()) return
           if (!result.ok || !result.json?.data) {
-            toast.Error("Could not load agents", "The current agent is unchanged.")
+            popup("Could not load agents", "error", "The current agent is unchanged.")
             return
           }
           const preferred = parentId ? "subagent" : "primary"
@@ -401,7 +407,7 @@ export default plugin.defineWindow((ctx) => {
             .filter(item => item.id && !item.hidden && !item.id.startsWith(".opencode-findings/"))
             .sort((a, b) => rank(a) - rank(b))
           if (!agents.length) {
-            toast.Info("No visible agents available for this project")
+            popup("No visible agents available for this project")
             return
           }
           const choice = await menu.OpenAsync({
@@ -415,7 +421,7 @@ export default plugin.defineWindow((ctx) => {
           if (!choice || choice === agent || !active() || sessions.Routed()?.agent !== agent) return
           const selected = agents.find(item => item.id === choice)
           if (selected && await post("agent", { agent: selected.id })) {
-            toast.Show({ title: `Agent set to ${selected.name || selected.id}`, duration: 2 })
+            popup(`Agent set to ${selected.name || selected.id}`, "success")
           }
         })
       }
@@ -426,7 +432,7 @@ export default plugin.defineWindow((ctx) => {
             "GET", "/api/command", undefined, { server: serverId, directory })
           if (!active()) return
           const commands = result.json?.data
-          if (!result.ok) toast.Info("Could not load server commands")
+          if (!result.ok) popup("Could not load server commands", "error")
           const choice = await menu.OpenAsync({
             anchorKey: "subquery-commands", side: "top", label: "Session commands",
             items: [
@@ -442,7 +448,7 @@ export default plugin.defineWindow((ctx) => {
               return
             }
             if (choice === "compact" && message.Text().trim()) {
-              toast.Info("Clear the draft before selecting /compact")
+              popup("Clear the draft before selecting /compact")
               return
             }
             message.SetText(`/${choice} ` + message.Text().replace(/^\/[\w.:-]*\s*/, ""))
@@ -475,7 +481,7 @@ export default plugin.defineWindow((ctx) => {
       function stageModel(value: string, commandText?: string) {
         if (draft.pending || !active()) return
         if (!parseModel(value)) {
-          toast.Info("Use provider/model or provider/model#variant")
+          popup("Use provider/model or provider/model#variant")
           return
         }
         draft.nextModel = value === modelName(sessions.Routed()!) ? undefined : value
@@ -501,7 +507,7 @@ export default plugin.defineWindow((ctx) => {
         let body: object
         if (command?.[1] === "compact") {
           if (text.trimEnd() !== "/compact") {
-            toast.Info("/compact takes no arguments")
+            popup("/compact takes no arguments")
             return
           }
           path = "compact"
@@ -524,7 +530,7 @@ export default plugin.defineWindow((ctx) => {
             const stop = await server.RequestAsync("POST", `/api/session/${id}/interrupt?resume=false`,
               undefined, { server: serverId })
             if (!stop.ok) {
-              toast.Error(`Could not interrupt ${name}`, "Nothing was sent. Your draft was kept.")
+              popup(`Could not interrupt ${name}`, "error", "Nothing was sent. Your draft was kept.")
               return
             }
             // Interrupt acknowledges the request before the old run finishes cleanup.
@@ -532,7 +538,7 @@ export default plugin.defineWindow((ctx) => {
             const idle = await server.RequestAsync("POST", `/api/experimental/session/${id}/wait`,
               undefined, { server: serverId, timeout: 30 })
             if (!idle.ok) {
-              toast.Error(`Could not confirm ${name} stopped`, "Nothing was sent. Your draft was kept.")
+              popup(`Could not confirm ${name} stopped`, "error", "Nothing was sent. Your draft was kept.")
               return
             }
           }
@@ -544,7 +550,7 @@ export default plugin.defineWindow((ctx) => {
           if (!await post(path, body, true)) return
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
-          toast.Show({ title: `Sent to ${name}`, duration: 2 })
+          popup(`Sent to ${name}`, "success")
         })
       }
 

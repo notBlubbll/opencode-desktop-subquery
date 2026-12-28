@@ -11,7 +11,7 @@ function setup(options = {}, editors = [], hotState) {
     field: x => x, button: x => x, badge: x => x, select:x=>x,
     col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
   const h = {
-    now: 0,
+    now: 0, toasts: [],
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
       providerId: "first", modelId: "org/example", variant: "high", agent: "general", busy: true },
     calls: [], ok: true, live: true, choice: null, slots: {}, right: 0, width: 1200,
@@ -58,7 +58,10 @@ function setup(options = {}, editors = [], hotState) {
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choice } },
     Models: { Get: () => ({}), List: () => [{providerId:"second",modelId:"org/next"}, {providerId:"first",modelId:"org/example"}] },
-    Toast: { Show() {}, Info() {}, Error(title) { h.error = title } },
+    Toast: { Show(spec) {
+      h.toasts.push(spec)
+      if (spec.variant === "error") h.error = spec.title
+    } },
   }
   const ctx = {
     options,
@@ -323,6 +326,23 @@ test("command picker keeps arguments and the up arrow sends exactly once", async
     ["POST","/api/session/ses_a/command",{name:"review",text:"one\ntwo",delivery:"steer"},{server:"remote"}],
   ])
   assert.equal(h.field().editor.Text(),"")
+})
+
+test("Subquery popups automatically close, including delivery errors", async () => {
+  const h = setup()
+  h.field().editor.SetText("/compact invalid")
+  h.field().onSubmit()
+  h.field().editor.SetText("try again")
+  h.ok = false
+  h.field().onSubmit()
+  await h.done
+  assert.match(h.toasts[1].description,/draft was kept/)
+  h.ok = true
+  h.field().onSubmit()
+  await h.done
+  assert.deepEqual(h.toasts.map(t=>[t.variant,t.persistent,t.duration]),[
+    ["default",false,3],["error",false,5],["success",false,2],
+  ])
 })
 
 test("literal slash and failed delivery preserve the original draft", async () => {
