@@ -84,12 +84,12 @@ function setup(options = {}, editors = [], hotState) {
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
   h.button = label => {
-    const [composer,actions] = h.bar()
-    return [...actions,...composer.items.flat()].find(x=>x?.text===label)
+    const [toolbar,[commands,,actions]] = h.bar()
+    return [...actions,...commands.items,...toolbar].find(x=>x?.text===label)
   }
-  h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
-  h.agent = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-agents").style
-  h.field = () => h.bar()[0].items[1].find(x=>x.multiline)
+  h.openModels = () => h.bar()[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
+  h.agent = () => h.bar()[0].find(x=>x?.style?.key==="subquery-agents").style
+  h.field = () => h.bar()[1].find(x=>x.multiline)
   h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
   h.reasoning = () => h.picker()[3].map(x=>x.style)
   return h
@@ -128,13 +128,17 @@ test("cancelled, hidden and stale agent choices cannot update a session", async 
   assert.ok(h.calls.every(call=>call[0]==="GET"))
 })
 
-test("the button stack stays bottom-aligned before, during and after a run", async () => {
+test("the button stack shares the editor's height before, during and after a run", async () => {
   const h = setup()
   const checkStack = () => {
-    const bar = h.bar()
-    assert.equal(bar.style.direction,"row")
-    assert.equal(bar.style.align,"end")
-    const stack = bar[1]
+    const row = h.bar()[1]
+    assert.equal(row.style.direction,"row")
+    assert.equal(row.style.align,"stretch")
+    const [commands,field,stack] = row
+    assert.equal(commands.style.justify,"center")
+    assert.equal(field.multiline,true)
+    assert.equal(stack.style.h,undefined)
+    assert.ok(stack.every(button=>button.grow===1 && button.h===undefined))
     assert.equal(stack.style.direction,"col")
     assert.deepEqual(stack.map(x=>x.text),["Steer","Force"])
     assert.equal(stack[0].icon,"arrow-up")

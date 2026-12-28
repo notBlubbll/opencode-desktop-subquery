@@ -559,9 +559,12 @@ export default plugin.defineWindow((ctx) => {
         const disabled = locked || !message.Text().trim()
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
         const confirming = armed?.key === key && busy && !disabled && !modelCommand
-        const row = { w: "full", align: "center", gap: 6 } as const
-        const composer = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, [
-          ui.row(row, [
+        const bar = ui.frame({
+          direction: "col", w: "full", maxW: childSlot ? undefined : 720,
+          keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
+          gap: 6, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
+        }, [
+          ui.row({ w: "full", align: "center", gap: 6 }, [
             ui.frame({ key: "subquery-agents", direction: "row", align: "center",
               h: 28, maxW: compact ? 116 : 180, px: 6, gap: 4, radius: 6,
               fill: "surface-2", hover: "surface-hover", press: "surface-press",
@@ -587,33 +590,30 @@ export default plugin.defineWindow((ctx) => {
               }),
             }),
           ]),
-          ui.row(row, [
-            ui.button({ key: "subquery-commands", text: "/", variant: "outline",
-              disabled: locked, onPress: view.Handler(pickCommand) }),
+          // The editor sets the row height. Stretch the two actions together
+          // to its edges, keeping the slash button centered independently.
+          ui.frame({ direction: "row", w: "full", align: "stretch", gap: 6 }, [
+            ui.col({ justify: "center" }, [
+              ui.button({ key: "subquery-commands", text: "/", variant: "outline",
+                disabled: locked, onPress: view.Handler(pickCommand) }),
+            ]),
             ui.field({ key, editor: message, grow: 1, shrink: true, minW: 0, maxH: 128,
               keys: confirming ? ["Escape"] : undefined,
               multiline: true, readOnly: draft.pending,
               placeholder: writable ? `Message ${name} or /command · Ctrl+Enter` : "Server offline or read-only",
               onSubmit: view.Handler(() => send("steer")) }),
-          ]),
-        ])
-        const bar = ui.frame({
-          direction: "row", align: "end", w: "full", maxW: childSlot ? undefined : 720,
-          keys: confirming ? ["Escape"] : undefined, onKey: view.Handler(disarm),
-          gap: 8, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
-        }, [
-          composer,
-          ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
-            ui.button({ key: "steer", w: "full", h: 26, size: "small", icon: "arrow-up", text: "Steer",
-              variant: "primary", disabled,
-              help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
-              onPress: view.Handler(() => send("steer")) }),
-            ui.button({ key: "force", w: "full", h: 26, size: "small",
-              text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
-              disabled: disabled || !busy || modelCommand,
-              help: confirming ? "Click again to interrupt and send. Esc cancels." :
-                busy ? "Click twice within 3 seconds to interrupt and send" : "No running task to interrupt",
-              onPress: view.Handler(() => send("force")) }),
+            ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
+              ui.button({ key: "steer", w: "full", grow: 1, size: "small", icon: "arrow-up", text: "Steer",
+                variant: "primary", disabled,
+                help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
+                onPress: view.Handler(() => send("steer")) }),
+              ui.button({ key: "force", w: "full", grow: 1, size: "small",
+                text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
+                disabled: disabled || !busy || modelCommand,
+                help: confirming ? "Click again to interrupt and send. Esc cancels." :
+                  busy ? "Click twice within 3 seconds to interrupt and send" : "No running task to interrupt",
+                onPress: view.Handler(() => send("force")) }),
+            ]),
           ]),
         ])
         if (!childSlot) return bar
