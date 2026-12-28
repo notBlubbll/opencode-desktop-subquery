@@ -28,6 +28,13 @@ type Draft = {
   pending: boolean
 }
 
+type AgentEntry = {
+  id: string
+  name?: string
+  mode: "subagent" | "primary" | "all"
+  hidden?: boolean
+}
+
 type CatalogModel = {
   id: string
   providerID: string
@@ -281,7 +288,7 @@ export default plugin.defineWindow((ctx) => {
       if (!session || !!session.parentId !== childSlot || (!childSlot && !regular) ||
           ("draft" in props && props.draft) ||
           (props.sessionId && props.sessionId !== session.id)) return null
-      const { id, serverId, parentId, directory, busy, variant } = session
+      const { id, serverId, parentId, directory, busy, variant, agent } = session
       const key = `${serverId}:${id}`
       const draft = draftFor(key)
       const { message } = draft
@@ -289,7 +296,7 @@ export default plugin.defineWindow((ctx) => {
       const ref = current.split("#")[0]
       const info = session.providerId && session.modelId ? models.Get(session.providerId, session.modelId) : null
       const modelTitle = ref ? `${info?.providerName || session.providerId} / ${info?.modelName || session.modelId}` : "Choose model"
-      const name = session.agent || (parentId ? "subagent" : "session")
+      const name = agent || (parentId ? "subagent" : "session")
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
       const side = desktop && layout.RegionOpen(id) ? layout.SideWidth() : 0
@@ -332,6 +339,41 @@ export default plugin.defineWindow((ctx) => {
           ? `HTTP ${result.status}. Your draft was kept.`
           : "Check the session before retrying. Your draft was kept.")
         return result.ok
+      }
+
+      function pickAgent() {
+        run(async () => {
+          const result = await server.RequestAsync<{data: AgentEntry[]}>(
+            "GET", "/api/agent", undefined, { server: serverId, directory })
+          if (!active()) return
+          if (!result.ok || !result.json?.data) {
+            toast.Error("Could not load agents", "The current agent is unchanged.")
+            return
+          }
+          const preferred = parentId ? "subagent" : "primary"
+          const rank = (item: AgentEntry) => item.id === agent ? 0 :
+            item.mode === preferred || item.mode === "all" ? 1 : 2
+          const agents = result.json.data
+            .filter(item => item.id && !item.hidden && !item.id.startsWith(".opencode-findings/"))
+            .sort((a, b) => rank(a) - rank(b))
+          if (!agents.length) {
+            toast.Info("No visible agents available for this project")
+            return
+          }
+          const choice = await menu.OpenAsync({
+            anchorKey: "subquery-agents", label: "Switch agent", side: "top", align: "start",
+            minWidth: 240,
+            items: agents.map(item => ({
+              id: item.id, title: item.name || item.id, checked: item.id === agent,
+              detail: item.mode === "all" ? "All sessions" : item.mode === "primary" ? "Primary" : "Subagent",
+            })),
+          })
+          if (!choice || choice === agent || !active() || sessions.Routed()?.agent !== agent) return
+          const selected = agents.find(item => item.id === choice)
+          if (selected && await post("agent", { agent: selected.id })) {
+            toast.Show({ title: `Agent set to ${selected.name || selected.id}`, duration: 2 })
+          }
+        })
       }
 
       function pickCommand() {
@@ -452,7 +494,15 @@ export default plugin.defineWindow((ctx) => {
         const row = { w: "full", align: "center", gap: 6 } as const
         const composer = ui.col({ grow: 1, shrink: true, minW: 0, gap: 6 }, [
           ui.row(row, [
-            ...compact ? [] : [ui.badge({ text: name, variant: "accent", maxW: 150 })],
+            ui.frame({ key: "subquery-agents", direction: "row", align: "center",
+              h: 28, maxW: compact ? 116 : 180, px: 6, gap: 4, radius: 6,
+              fill: "surface-2", hover: "surface-hover", press: "surface-press",
+              label: `Switch agent: ${name}`, help: `Switch agent (${name})`,
+              focusable: true, disabled: locked, onPress: view.Handler(pickAgent) }, [
+              ui.text(name, { size: 13, weight: "medium", color: "text-strong", truncate: true,
+                minW: 0, shrink: true }),
+              ui.icon("chevron-down", { size: 12, color: "icon-base" }),
+            ]),
             ui.frame({ key: "subquery-models", direction: "row", h: 28, gap: 6, px: 10,
               align: "center", shrink: true, minW: 0, disabled: locked, radius: 6, label: modelTitle,
               hover: "surface-hover", press: "surface-press", focusable: true,

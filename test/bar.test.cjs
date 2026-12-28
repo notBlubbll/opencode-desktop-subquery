@@ -12,7 +12,7 @@ function setup(options = {}, editors = [], hotState) {
     col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
   const h = {
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
-      providerId: "first", modelId: "org/example", variant: "high", busy: true },
+      providerId: "first", modelId: "org/example", variant: "high", agent: "general", busy: true },
     calls: [], ok: true, live: true, choice: null, slots: {}, right: 0, width: 1200,
   }
   const services = {
@@ -26,6 +26,14 @@ function setup(options = {}, editors = [], hotState) {
         {providerID:"second",id:"org/next",variants:[{id:"max"}]},
       ]}}
       h.calls.push(args)
+      if (args[1] === "/api/agent") return {ok:true,json:{data:[
+        {id:"build",name:"Build",mode:"primary"},
+        {id:"title",mode:"subagent",hidden:true},
+        {id:".opencode-findings/notes",mode:"primary"},
+        {id:"research-worker",name:"Research worker",mode:"subagent"},
+        {id:"general",name:"General",mode:"subagent"},
+        {id:"Execution",mode:"subagent"},
+      ]}}
       if (args[1].endsWith("/interrupt?resume=false") && h.interrupt) return h.interrupt()
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
@@ -53,11 +61,45 @@ function setup(options = {}, editors = [], hotState) {
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
   h.button = label => [...h.bar()[1],...h.bar()[0].items[1]].find(x=>x.text===label)
   h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
+  h.agent = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-agents").style
   h.field = () => h.bar()[0].items[1].find(x=>x.multiline)
   h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
   h.reasoning = () => h.picker()[3].map(x=>x.style)
   return h
 }
+
+test("agent dropdown uses live project IDs and keeps the model and unsent message", async () => {
+  const h = setup()
+  h.width = 410
+  h.field().editor.SetText("unsent")
+  h.choice = "research-worker"
+  h.agent().onPress()
+  await h.done
+  assert.equal(h.menu.anchorKey,"subquery-agents")
+  assert.deepEqual(h.menu.items.map(x=>x.id),["general","research-worker","Execution","build"])
+  assert.equal(h.menu.items[0].checked,true)
+  assert.deepEqual(h.calls,[
+    ["GET","/api/agent",undefined,{server:"remote",directory:"/project"}],
+    ["POST","/api/session/ses_a/agent",{agent:"research-worker"},{server:"remote"}],
+  ])
+  h.session.agent = "research-worker"
+  assert.equal(h.agent().label,"Switch agent: research-worker")
+  assert.equal(h.field().editor.Text(),"unsent")
+})
+
+test("cancelled, hidden and stale agent choices cannot update a session", async () => {
+  const h = setup()
+  for (const choice of [null,"title","general","missing"]) {
+    h.choice = choice
+    h.agent().onPress()
+    await h.done
+  }
+  h.choice = "Execution"
+  h.agent().onPress()
+  h.session = {...h.session,id:"ses_other"}
+  await h.done
+  assert.ok(h.calls.every(call=>call[0]==="GET"))
+})
 
 test("the vertical stack stays visible before, during and after a run", async () => {
   const h = setup()
