@@ -6,7 +6,7 @@ const source = fs.readFileSync(`${__dirname}/../gui/init.ts`, "utf8")
 const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS })
 
 function setup(options = {}) {
-  const ui = { frame: (style, rows) => Object.assign(rows.flat(), {style}), row: (_, items) => items,
+  const ui = { frame: (style, rows = []) => Object.assign(rows, {style}), row: (_, items) => items,
     field: x => x, button: x => x, badge: x => x, select:x=>x,
     col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
   const h = {
@@ -17,7 +17,7 @@ function setup(options = {}) {
   const services = {
     Layout: { Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
     Store: { Value: (_,initial) => ({Get:()=>h.left ?? initial, Set:v=>h.left=v}) },
-    Sessions: { Routed: () => h.session, RoutedChanged: {Connect: fn=>h.routeChanged=fn} },
+    Sessions: { Routed: () => h.session, Open: () => [h.session], RoutedChanged: {Connect: fn=>h.routeChanged=fn} },
     Popover: { Open: spec=>h.open=spec, Close: ()=>h.open=null },
     Server: { IsLive: () => h.live, CanWrite: () => true, RequestAsync: async (...args) => {
       if (args[1] === "/api/model") return {ok:true,json:{data:[
@@ -28,7 +28,7 @@ function setup(options = {}) {
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choice } },
-    Models: { List: () => [{providerId:"second",modelId:"org/next"}, {providerId:"first",modelId:"org/example"}] },
+    Models: { Get: () => ({}), List: () => [{providerId:"second",modelId:"org/next"}, {providerId:"first",modelId:"org/example"}] },
     Toast: { Show() {}, Info() {}, Error(title) { h.error = title } },
   }
   const ctx = {
@@ -46,10 +46,12 @@ function setup(options = {}) {
     {}, {spawn:fn => h.done = fn()})
   h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
     h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
-  h.button = label => h.render().find(x=>x.text===label)
-  h.field = () => h.render().find(x=>x.multiline)
+  h.bar = () => h.session.parentId ? h.render()[0] : h.render()
+  h.button = label => h.bar()[1].find(x=>x.text===label)
+  h.openModels = () => h.bar()[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
+  h.field = () => h.bar()[1].find(x=>x.multiline)
   h.picker = () => h.popup.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn})
-  h.reasoning = () => h.render().find(x=>x.options)
+  h.reasoning = () => h.picker()[3].map(x=>x.style)
   return h
 }
 
@@ -128,18 +130,24 @@ test("model dropdown opens up, searches and applies without prompting", async ()
   const h = setup()
   await h.done
   h.field().editor.SetText("unsent")
-  h.button("first/org/example").onPress()
+  h.openModels()
   assert.equal(h.open.side,"top")
-  assert.equal(h.picker().style.fill,"bg-base")
-  assert.equal(h.popup.width,316)
-  const selected = h.picker()[1].renderRow(0)
-  assert.equal(selected[0].style.align,"start")
-  assert.equal(selected[0].items[0].text,"org/example")
-  assert.equal(selected[1].icon,"check")
-  h.picker()[0].editor.SetText("second")
-  assert.equal(h.picker()[1].count,1)
+  assert.equal(h.picker().style.fill,"surface-1")
+  assert.equal(h.popup.width,480)
+  assert.equal(h.picker().style.minW,480)
+  assert.equal(h.picker()[0].style.fill,"surface-2")
+  assert.equal(h.picker()[1].w,466)
+  assert.equal(h.picker()[1].renderRow(0)[0].text,"Recent")
+  const selected = h.picker()[1].renderRow(1)
+  assert.equal(selected.style.justify,"start")
+  assert.equal(selected[1].text,"org/example")
+  assert.equal(selected[0].icon,"check")
+  assert.equal(selected[2].text,"High")
+  h.picker()[0][0].editor.SetText("second")
+  assert.equal(h.picker()[1].count,2)
+  assert.equal(h.picker()[1].renderRow(0)[0].text,"second")
   assert.equal(h.calls.length,0)
-  h.picker()[1].renderRow(0).style.onPress()
+  h.picker()[1].renderRow(1).style.onPress()
   await h.done
   assert.deepEqual(h.calls,[["POST","/api/session/ses_a/model",
     {model:{providerID:"second",id:"org/next"}},{server:"remote"}]])
@@ -149,27 +157,28 @@ test("model dropdown opens up, searches and applies without prompting", async ()
 test("reasoning picker follows the active model, rejects stale choices and supports reset", async () => {
   const h = setup()
   await h.done
+  h.openModels()
   const first = h.reasoning()
-  assert.equal(first.value,"high")
-  assert.deepEqual(first.options.map(x=>x.value),["default","low","high"])
-  first.onChange({value:"max"})
+  assert.equal(first[1].fill,"surface-2")
+  assert.deepEqual(first.map(x=>x.label),["Low","High"])
   assert.equal(h.calls.length,0)
-  first.onChange({value:"low"})
+  first[0].onPress()
   await h.done
   assert.deepEqual(h.calls[0][2],{model:{providerID:"first",id:"org/example",variant:"low"}})
   h.session = {...h.session,providerId:"second",modelId:"org/next",variant:"max"}
-  first.onChange({value:"low"})
+  first[0].onPress()
   assert.equal(h.calls.length,1)
-  assert.deepEqual(h.reasoning().options.map(x=>x.value),["default","max"])
-  h.reasoning().onChange({value:"default"})
+  h.openModels()
+  assert.deepEqual(h.reasoning().map(x=>x.label),["Max"])
+  h.reasoning()[0].onPress()
   await h.done
   assert.deepEqual(h.calls[1][2],{model:{providerID:"second",id:"org/next"}})
 })
 
 test("invalid models and stale dropdowns never write", () => {
   const h = setup()
-  h.button("first/org/example").onPress()
-  const stale = h.picker()[1].renderRow(1)
+  h.openModels()
+  const stale = h.picker()[1].renderRow(3)
   h.session = {...h.session,id:"ses_other"}
   h.routeChanged()
   stale.style.onPress()
@@ -178,6 +187,17 @@ test("invalid models and stale dropdowns never write", () => {
     h.field().onSubmit()
   }
   assert.equal(h.calls.length,0)
+})
+
+test("short and empty results retain a real width, constrained on narrow windows", async () => {
+  const h = setup()
+  await h.done
+  h.width = 390
+  h.openModels()
+  h.picker()[0][0].editor.SetText("no match")
+  assert.equal(h.picker().style.w,374)
+  assert.equal(h.picker()[0].style.w,360)
+  assert.equal(h.picker()[1].text,"No matching models")
 })
 
 test("model and compact shortcuts use dedicated endpoints", async () => {

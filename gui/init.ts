@@ -7,6 +7,21 @@ import ui from "@opencode/ui"
 const ROW_INSET = 8
 const ROW_GAP = 8
 const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
+// opencode-pickers/src/presets/{view,reorder,tune}.rs, Desktop 2.6.7.
+const MENU_W = 480
+const LIST_MAX_H = 358
+const ROW_H = 31
+
+function effortLabel(level: string) {
+  if (level === "xhigh") return "XHigh"
+  return level.charAt(0).toUpperCase() + level.slice(1)
+}
+
+function entryRef(item: ModelEntry) {
+  return `${item.providerId}/${item.modelId}`
+}
+
+type PickerRow = { heading: string } | { item: ModelEntry; recent: boolean; variant: string }
 
 type Draft = {
   message: Editor
@@ -53,7 +68,9 @@ export default plugin.defineWindow((ctx) => {
   const changed = ctx.CreateSignal()
   const drafts = new Map<string, Draft>()
   let regular = false
-  let picker: { key: string; selected: string; choose: (ref: string) => void } | undefined
+  let picker: { key: string; selected: string; variant: string; width: number; height: number
+    recent: string[]; choose: (ref: string) => void } | undefined
+  const history = new Map<string, string[]>()
   let scope = ""
   let attempt = 0
   let levels = new Map<string, string[]>()
@@ -99,60 +116,108 @@ export default plugin.defineWindow((ctx) => {
   loadLevels()
 
   ctx.AddPopover({
-    id: "models", title: "Select model", width: 316,
+    id: "models", title: "Select model", width: MENU_W,
     render(view) {
       const state = picker
       if (!state) return null
       const version = `${state.key}:${state.selected}:${filter.Version()}:${changed.Version()}`
       return view.Memo("models", version, () => {
         const query = filter.Text().trim().toLowerCase()
-        const choices = models.List().filter(item => {
-          const ref = `${item.providerId}/${item.modelId}`
-          return (!levels.size || levels.has(ref)) &&
-            `${ref} ${item.name} ${item.providerName || ""}`.toLowerCase().includes(query)
-        })
-        choices.sort((a, b) => {
-          const rank = (item: ModelEntry) => `${item.providerId}/${item.modelId}` === state.selected
-            ? 0 : state.selected.startsWith(`${item.providerId}/`) ? 1 : 2
-          return rank(a) - rank(b)
-        })
-        const choose = (item: ModelEntry) => {
+        const catalog = new Map<string, ModelEntry>()
+        const providers = new Map<string, ModelEntry[]>()
+        for (const item of models.List()) {
+          const ref = entryRef(item)
+          if (levels.size && !levels.has(ref) && ref !== state.selected) continue
+          if (!`${ref} ${item.name} ${item.providerName || ""}`.toLowerCase().includes(query)) continue
+          catalog.set(ref, item)
+          if (!providers.has(item.providerId)) providers.set(item.providerId, [])
+          providers.get(item.providerId)!.push(item)
+        }
+        const rows: PickerRow[] = []
+        const seen = new Set<string>()
+        for (const preset of state.recent) {
+          const [ref, variant = ""] = preset.split("#")
+          const item = catalog.get(ref)
+          if (!item || seen.has(ref)) continue
+          if (!seen.size) rows.push({ heading: "Recent" })
+          rows.push({ item, recent: true, variant })
+          seen.add(ref)
+          if (seen.size === 3) break
+        }
+        for (const [provider, items] of providers) {
+          const rest = items.filter(item => !seen.has(entryRef(item)))
+          if (!rest.length) continue
+          rows.push({ heading: items[0].providerName || provider })
+          for (const item of rest) rows.push({ item, recent: false, variant: "" })
+        }
+        const choose = (ref: string, variant: string) => {
           if (picker !== state) return
           picker = undefined
           popover.Close()
-          const ref = `${item.providerId}/${item.modelId}`
-          if (ref !== state.selected) state.choose(ref)
+          if (ref !== state.selected || variant !== state.variant) {
+            state.choose(ref + (variant ? `#${variant}` : ""))
+          }
         }
+        const variants = (levels.get(state.selected) ?? []).filter(v => v !== "default")
+        const width = state.width
+        const bodyWidth = width - 14
+        const first = rows.find(row => "item" in row)
+        // Give the surface and its scrolling child concrete dimensions. A
+        // percentage-only root shrinks to the intrinsic size of the clear icon.
         return ui.frame({
-          direction: "col", w: "full", pad: 8, gap: 6, fill: "bg-base",
-          border: "border-weak", borderWidth: 1, radius: 10, shadow: "floating", clip: true,
+          direction: "col", w: width, minW: width, shrink: false, fill: "surface-1",
+          radius: 8, shadow: "floating", px: 7, pt: 7, pb: 4, gap: 4,
         }, [
-          ui.field({ editor: filter, key: "model-search", w: "full", clearable: true,
-            placeholder: "Search models or providers",
-            onSubmit: view.Handler(() => { if (choices.length) choose(choices[0]) }) }),
-          choices.length ? ui.virtualList({
-            key: "model-list", w: "full", h: Math.min(288, choices.length * 44),
-            count: choices.length, estimatedRowHeight: 44, version, scrollToIndex: 0,
+          ui.frame({ direction: "row", w: bodyWidth, h: 32, align: "center",
+            px: 10, fill: "surface-2", radius: 6 }, [
+            ui.field({ editor: filter, key: "model-search", grow: 1, variant: "bare",
+              placeholder: "Search models",
+              onSubmit: view.Handler(() => {
+                if (first && "item" in first) choose(entryRef(first.item), first.variant)
+              }) }),
+          ]),
+          rows.length ? ui.virtualList({
+            key: "model-list", w: bodyWidth, h: Math.min(state.height, rows.length * ROW_H),
+            count: rows.length, estimatedRowHeight: ROW_H, version, scrollToIndex: 0,
             renderRow(index) {
-              const item = choices[index]
-              const selected = `${item.providerId}/${item.modelId}` === state.selected
+              const row = rows[index]
+              if ("heading" in row) {
+                return ui.frame({ direction: "row", w: bodyWidth, h: ROW_H, px: 8, align: "center" },
+                  [ui.text(row.heading, { size: 12, color: "text-weak", weight: "medium" })])
+              }
+              const { item, variant, recent } = row
+              const selected = entryRef(item) === state.selected
               const label = item.name || item.modelId
               return ui.frame({
-                key: `${item.providerId}/${item.modelId}`, direction: "row", w: "full", h: 44,
-                align: "center", justify: "start", px: 8, gap: 6, radius: 6,
-                fill: selected ? "surface-selected" : "bg-base",
+                key: entryRef(item), direction: "row", w: bodyWidth, h: ROW_H,
+                align: "center", justify: "start", px: 8, gap: 6, radius: 5,
+                fill: selected ? "surface-selected" : undefined,
                 hover: "surface-hover", press: "surface-press", focusable: true,
                 label: `${label} · ${item.providerId}`, help: `${item.providerId}/${item.modelId}`,
-                onPress: view.Handler(() => choose(item)),
+                onPress: view.Handler(() => choose(entryRef(item), variant)),
               }, [
-                ui.col({ grow: 1, shrink: true, minW: 0, align: "start", gap: 1 }, [
-                  ui.text(label, { w: "full", truncate: true, size: 13, color: "text-strong" }),
-                  ui.text(item.providerId, { w: "full", truncate: true, size: 11, color: "text-weak" }),
-                ]),
-                selected && ui.icon("check", { size: 14, color: "icon-strong" }),
+                ui.icon(selected ? "check" : "models", { size: 14, color: "icon-base" }),
+                ui.text(label, { shrink: true, minW: 0, truncate: true, size: 13, color: "text-base" }),
+                !!variant && ui.text(effortLabel(variant), { size: 13, color: "text-weak" }),
+                recent && ui.text(`·  ${item.providerName || item.providerId}`,
+                  { size: 13, color: "text-muted", truncate: true, shrink: true }),
               ])
             },
           }) : ui.text("No matching models", { color: "text-weak" }),
+          variants.length > 0 && ui.frame({ w: bodyWidth, h: 1, fill: "border-weak" }),
+          variants.length > 0 && ui.frame({
+            direction: "row", w: bodyWidth, h: 36, px: 3, gap: 2, align: "center", label: "Reasoning",
+          }, variants.map(level => {
+            const on = level === state.variant
+            const label = effortLabel(level)
+            return ui.frame({
+              key: `effort:${level}`, direction: "row", grow: 1, shrink: true, minW: 0, h: 24,
+              justify: "center", align: "center", radius: 5, focusable: true, label,
+              fill: on ? "surface-2" : undefined, hover: "surface-hover", press: "surface-press",
+              help: on ? "Reset to default" : `Set ${label} reasoning`,
+              onPress: view.Handler(() => choose(state.selected, on ? "" : level)),
+            }, [ui.text(label, { size: 12, color: on ? "text-base" : "text-weak", truncate: true })])
+          })),
         ])
       })
     },
@@ -193,7 +258,7 @@ export default plugin.defineWindow((ctx) => {
       if (!session || !!session.parentId !== childSlot || (!childSlot && !regular) ||
           ("draft" in props && props.draft) ||
           (props.sessionId && props.sessionId !== session.id)) return null
-      const { id, serverId, parentId, directory, busy } = session
+      const { id, serverId, parentId, directory, busy, variant } = session
       const key = `${serverId}:${id}`
       if (!drafts.has(key)) drafts.set(key, {
         message: ctx.CreateEditor(), pending: false,
@@ -202,7 +267,8 @@ export default plugin.defineWindow((ctx) => {
       const { message } = draft
       const current = modelName(session)
       const ref = current.split("#")[0]
-      const variants = scope === `${serverId}:${directory}` ? levels.get(ref) ?? [] : []
+      const info = session.providerId && session.modelId ? models.Get(session.providerId, session.modelId) : null
+      const modelTitle = ref ? `${info?.providerName || session.providerId} / ${info?.modelName || session.modelId}` : "Choose model"
       const name = session.agent || (parentId ? "subagent" : "session")
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
@@ -211,7 +277,7 @@ export default plugin.defineWindow((ctx) => {
       const left = desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
       const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
-      const version = [key, name, current, directory, busy, compact, left, right, writable,
+      const version = [key, name, current, modelTitle, directory, busy, compact, left, right, width, writable,
         message.Version(), revision].join("|")
 
       function active() {
@@ -281,7 +347,18 @@ export default plugin.defineWindow((ctx) => {
         if (!active()) return
         if (failed || scope !== `${serverId}:${directory}`) loadLevels(true)
         filter.SetText("")
-        picker = { key, selected: ref, choose: value => applyModel(value) }
+        const opened = sessions.Open().filter(tab => tab.serverId === serverId)
+          .sort((a,b) => (b.updated ?? 0) - (a.updated ?? 0)).map(modelName)
+        const viewportHeight = "height" in props ? props.height ?? 800 : 800
+        picker = {
+          key, selected: ref, variant: variant || "",
+          recent: [current, ...(history.get(serverId) ?? []), ...opened],
+          width: Math.min(MENU_W, Math.max(280, (width ?? 800) - 16)),
+          height: Math.min(LIST_MAX_H, Math.max(120, viewportHeight / 2)),
+          choose: value => {
+            if (active() && modelName(sessions.Routed()!) === current) applyModel(value)
+          },
+        }
         changed.Fire()
         popover.Open({ id: "models", anchorKey: "subquery-models", side: "top", align: "start", gap: 6 })
       }
@@ -294,6 +371,7 @@ export default plugin.defineWindow((ctx) => {
         }
         run(async () => {
           if (await post("model", { model: parsed })) {
+            history.set(serverId, Array.from(new Set([ref, current, ...(history.get(serverId) ?? [])])).slice(0, 8))
             if (commandText && message.Text() === commandText) message.SetText("")
             toast.Show({ title: `Model set to ${ref}`, duration: 3 })
           }
@@ -339,24 +417,14 @@ export default plugin.defineWindow((ctx) => {
         }, [
           ui.row(row, [
             ...compact ? [] : [ui.badge({ text: name, variant: "accent", maxW: 150 })],
-            ui.button({ key: "subquery-models", text: ref || "Choose model", icon: "chevron-down",
-              variant: "ghost", size: "small", shrink: true, minW: 0, disabled: locked,
-              onPress: view.Handler(pickModel) }),
-            ui.select({ key: `reasoning:${key}:${ref}`, w: 132, value: session.variant || "default",
-              disabled: locked || !ref || (!variants.length && !session.variant),
-              options: [
-                { value: "default", label: variants.length || session.variant ? "Default" :
-                  loading ? "Loading…" : failed ? "Unavailable" : "No reasoning" },
-                ...Array.from(new Set([...variants, ...(session.variant ? [session.variant] : [])]))
-                  .filter(v => v !== "default")
-                  .map(value => ({ value, label: value.charAt(0).toUpperCase() + value.slice(1) })),
-              ],
-              onChange: view.Handler(({value}) => {
-                if (!value || !active() || modelName(sessions.Routed()!) !== current) return
-                if (value !== "default" && !variants.includes(value)) return
-                const next = value === "default" ? ref : `${ref}#${value}`
-                if (next !== current) applyModel(next)
-              }) }),
+            ui.frame({ key: "subquery-models", direction: "row", h: 28, gap: 6, px: 10,
+              align: "center", shrink: true, minW: 0, disabled: locked, radius: 6, label: modelTitle,
+              hover: "surface-hover", press: "surface-press", focusable: true,
+              onPress: view.Handler(pickModel) }, [
+              ui.text(modelTitle, { size: 13, color: "text-base", shrink: true, minW: 0, truncate: true }),
+              !!session.variant && ui.text(effortLabel(session.variant), { color: "text-weak", size: 13 }),
+              ui.icon("chevron-down", { size: 12 }),
+            ]),
           ]),
           ui.row(row, [
             ui.button({ key: "subquery-commands", text: "/", variant: "outline",
