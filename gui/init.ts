@@ -28,10 +28,24 @@ export default plugin.defineWindow((ctx) => {
   const server = ctx.GetService("Server")
   const models = ctx.GetService("Models")
   const menu = ctx.GetService("Menu")
+  const layout = ctx.GetService("Layout")
+  const leftInset = ctx.GetService("Store").Value("left-inset", 366)
   const toast = ctx.GetService("Toast")
   const changed = ctx.CreateSignal()
   const drafts = new Map<string, Draft>()
   let regular = false
+
+  ctx.AddSetting({
+    id: "left-inset",
+    title: "Subquery: Left sidebar width",
+    description: "Space beside the subagent input in desktop layouts. Set to 0 for a hidden sidebar.",
+    render: view => ui.slider({
+      key: "left-inset", value: leftInset.Get(), min: 0, max: 600, step: 1, w: 200,
+      showValue: true, onChange: view.Handler(event => {
+        if (event.numberValue !== undefined) leftInset.Set(event.numberValue)
+      }),
+    }),
+  })
 
   ctx.AddCommand({
     id: "toggle-regular",
@@ -39,13 +53,22 @@ export default plugin.defineWindow((ctx) => {
     run: () => { regular = !regular; changed.Fire() },
   })
 
+  // Desktop 2.6.7 returns early from composer_dock_with for child sessions.
+  // Only ordinary sessions mount composer.before. Keep exactly one input per tab.
   ctx.AddSlot({
-    id: "follow-up",
-    at: "window.bottom",
-    render(view, props) {
+    id: "follow-up", at: "window.bottom",
+    render: (view, props) => renderBar(view, props, true),
+  })
+  ctx.AddSlot({
+    id: "regular", at: "composer.before",
+    render: (view, props) => renderBar(view, props, false),
+  })
+
+  function renderBar(view: View, props: WindowEdgeSlotProps | ComposerBeforeSlotProps, childSlot: boolean) {
       const revision = changed.Version()
       const session = sessions.Routed()
-      if (!session || (!session.parentId && !regular) ||
+      if (!session || !!session.parentId !== childSlot || (!childSlot && !regular) ||
+          ("draft" in props && props.draft) ||
           (props.sessionId && props.sessionId !== session.id)) return null
       const { id, serverId, parentId, directory, busy } = session
       const key = `${serverId}:${id}`
@@ -56,9 +79,16 @@ export default plugin.defineWindow((ctx) => {
       const { message, model } = draft
       const current = modelName(session)
       const name = session.agent || (parentId ? "subagent" : "session")
-      const compact = (props.width ?? 800) < 600
+      const width = "width" in props ? props.width : undefined
+      const desktop = childSlot && !!width && !layout.Narrow()
+      // The window slot spans both sidebars. Desktop exposes the right pane's
+      // width but not the session list width. Keep at least 320pt when possible.
+      const right = desktop && layout.RegionOpen(id)
+        ? Math.min(Math.max(0, layout.SideWidth()) + 8, Math.max(0, width - 344)) : 0
+      const left = desktop ? Math.min(leftInset.Get(), Math.max(0, width - right - 344)) : 0
+      const compact = (width ?? 800) - left - right < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
-      const version = [key, name, current, directory, busy, compact, writable,
+      const version = [key, name, current, directory, busy, compact, left, right, writable,
         message.Version(), model.Version(), revision].join("|")
 
       function active() {
@@ -202,9 +232,9 @@ export default plugin.defineWindow((ctx) => {
         const locked = !writable || draft.pending
         const disabled = locked || !message.Text().trim()
         const row = { w: "full", align: "center", gap: 6 } as const
-        return ui.frame({
-          direction: "col", w: "full", gap: 6, px: 12, py: 8,
-          fill: "surface-1", border: "border-weak", borderWidth: 1,
+        const bar = ui.frame({
+          direction: "col", w: "full", maxW: 720, gap: 6, px: compact ? 6 : 12, py: 8,
+          fill: "surface-1", border: "border-weak", borderWidth: 1, radius: 12,
         }, [
           ui.row(row, draft.editing ? [
             ui.button({ key: "subquery-models", text: "Browse", disabled: locked,
@@ -235,7 +265,11 @@ export default plugin.defineWindow((ctx) => {
               onPress: view.Handler(() => send("steer")) }),
           ]),
         ])
+        if (!childSlot) return bar
+        return ui.frame({
+          direction: "col", w: "full", align: "center",
+          pl: left + 12, pr: right + 12, pb: 8,
+        }, [bar])
       })
-    },
-  })
+  }
 })

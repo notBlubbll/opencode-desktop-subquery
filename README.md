@@ -1,6 +1,6 @@
 # Subquery
 
-A native OpenCode Desktop plugin for messaging subagents, running session commands, and switching models. It adds a bar at the bottom of the window when the active tab is a child session.
+A native OpenCode Desktop plugin for messaging subagents, running session commands, and switching models. The input sits below the subagent status line and uses the normal composer's 720-point maximum width.
 
 ## Install
 
@@ -11,6 +11,8 @@ A native OpenCode Desktop plugin for messaging subagents, running session comman
 Desktop loads the TypeScript directly. No build, external service, or API key is required. This targets the experimental GUI contract 1.22 and OpenCode 2.6.7. The plugin keeps the original `subagent-bar` ID for upgrades.
 
 ## Use
+
+OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery centers its input below the conversation, allowing for the open side panel. Desktop does not report the left session list width. Search Settings for **Subquery: Left sidebar width** to adjust the 366-point default, or set it to zero when the sidebar is hidden. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
 - **Send** or **Ctrl+Enter** (**Cmd+Enter** on macOS) submits the message. Enter inserts a newline. **Steer** delivers before the next model call; **Queue** waits until the current work finishes.
 - Click **/** to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.

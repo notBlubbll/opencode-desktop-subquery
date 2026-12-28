@@ -6,14 +6,16 @@ const source = fs.readFileSync(`${__dirname}/../gui/init.ts`, "utf8")
 const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.ModuleKind.CommonJS })
 
 function setup() {
-  const ui = { frame: (_, rows) => rows.flat(), row: (_, items) => items,
+  const ui = { frame: (style, rows) => Object.assign(rows.flat(), {style}), row: (_, items) => items,
     field: x => x, button: x => x, badge: x => x }
   const h = {
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
       providerId: "first", modelId: "org/example", variant: "high", busy: true },
-    calls: [], ok: true, live: true, choice: null,
+    calls: [], ok: true, live: true, choice: null, slots: {}, left: 366, right: 0, width: 1200,
   }
   const services = {
+    Layout: { Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
+    Store: { Value: () => ({Get:()=>h.left, Set:v=>h.left=v}) },
     Sessions: { Routed: () => h.session },
     Server: { IsLive: () => h.live, CanWrite: () => true, RequestAsync: async (...args) => {
       h.calls.push(args)
@@ -24,7 +26,8 @@ function setup() {
     Toast: { Show() {}, Info() {}, Error(title) { h.error = title } },
   }
   const ctx = {
-    GetService: k => services[k], AddSlot: s => h.slot = s, AddCommand: c => h.toggle = c.run,
+    GetService: k => services[k], AddSlot: s => h.slots[s.at] = s, AddCommand: c => h.toggle = c.run,
+    AddSetting: s => h.setting = s,
     CreateSignal: () => ({Fire(){}, Version:()=>1}),
     CreateEditor() {
       let text = ""
@@ -34,12 +37,30 @@ function setup() {
   new Function("require","exports","task",code)(
     k => ({default:k.endsWith("ui") ? ui : {defineWindow: fn => fn(ctx)}}),
     {}, {spawn:fn => h.done = fn()})
-  h.render = () => h.slot.render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:800})
+  h.render = (slot = h.session.parentId ? "window.bottom" : "composer.before") =>
+    h.slots[slot].render({Memo:(_,v,fn)=>fn(), Handler:fn=>fn},{width:h.width})
   h.button = label => h.render().find(x=>x.text===label)
   h.field = () => h.render().find(x=>x.multiline)
   h.model = () => h.render().find(x=>x.editor && !x.multiline).editor
   return h
 }
+
+test("one bar per tab; reserve side panels and reclaim insets on narrow windows", () => {
+  const h = setup()
+  h.width = 1608
+  h.right = 496
+  assert.equal(h.render("composer.before"),null)
+  assert.equal(h.render().style.pl,378)
+  assert.equal(h.render().style.pr,516)
+  h.right = 0
+  assert.equal(h.render().style.pr,12)
+  h.width = 600
+  assert.equal(h.render().style.pl,12)
+  h.session.parentId = undefined
+  h.toggle()
+  assert.equal(h.render("window.bottom"),null)
+  assert.equal(h.render("composer.before").style.maxW,720)
+})
 
 test("regular tabs opt in, drafts are isolated, stale handlers cannot send", () => {
   const h = setup()
