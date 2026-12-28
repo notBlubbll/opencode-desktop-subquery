@@ -81,9 +81,11 @@ Click the agent name to switch the active session to another agent, such as `res
 
 ## Layout
 
-Run **Subquery: Toggle bottom toolbar** from the command palette to switch between the default toolbar and the stacked layout below. **↑ Steer** handles ordinary sends, **Force** handles interruptions and **/** opens the command list directly. Subquery remembers your choice.
+The default layout places the input below the subagent’s status line. The toolbar beneath it has the **+** menu, agent and model selectors, and **↑ Send**. **Queue** appears while the subagent is running.
 
-![Stacked layout in a running subagent tab, with Steer and Force beside the message field](docs/subquery.png)
+![Completed subagent tab with the follow-up field and default toolbar below the Done status line](docs/subquery.png)
+
+Run **Subquery: Toggle bottom toolbar** from the command palette to switch to the stacked layout. It places **↑ Steer** and **Force** beside the input and opens the command list directly with **/**. Run the command again to restore the default layout. Subquery remembers your choice.
 
 OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/src/shell/view/composer/dock.rs#L664-L681). The bottom toolbar follows [Desktop's composer layout](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/crates/session-view/src/composer/view.rs#L315-L405) using the plugin API's native multiline field. Desktop's full composer, including its attachment tray and inline mentions, cannot be mounted by a plugin.
 
