@@ -99,7 +99,7 @@ export default plugin.defineWindow((ctx) => {
   loadLevels()
 
   ctx.AddPopover({
-    id: "models", title: "Select model", width: 380,
+    id: "models", title: "Select model", width: 316,
     render(view) {
       const state = picker
       if (!state) return null
@@ -131,14 +131,26 @@ export default plugin.defineWindow((ctx) => {
             placeholder: "Search models or providers",
             onSubmit: view.Handler(() => { if (choices.length) choose(choices[0]) }) }),
           choices.length ? ui.virtualList({
-            key: "model-list", w: "full", h: Math.min(288, choices.length * 36),
-            count: choices.length, estimatedRowHeight: 36, version, scrollToIndex: 0,
+            key: "model-list", w: "full", h: Math.min(288, choices.length * 44),
+            count: choices.length, estimatedRowHeight: 44, version, scrollToIndex: 0,
             renderRow(index) {
               const item = choices[index]
               const selected = `${item.providerId}/${item.modelId}` === state.selected
-              return ui.button({ w: "full", h: 36, variant: selected ? "neutral" : "ghost",
-                text: `${selected ? "✓ " : ""}${item.name || item.modelId} · ${item.providerId}`,
-                onPress: view.Handler(() => choose(item)) })
+              const label = item.name || item.modelId
+              return ui.frame({
+                key: `${item.providerId}/${item.modelId}`, direction: "row", w: "full", h: 44,
+                align: "center", justify: "start", px: 8, gap: 6, radius: 6,
+                fill: selected ? "surface-selected" : "bg-base",
+                hover: "surface-hover", press: "surface-press", focusable: true,
+                label: `${label} · ${item.providerId}`, help: `${item.providerId}/${item.modelId}`,
+                onPress: view.Handler(() => choose(item)),
+              }, [
+                ui.col({ grow: 1, shrink: true, minW: 0, align: "start", gap: 1 }, [
+                  ui.text(label, { w: "full", truncate: true, size: 13, color: "text-strong" }),
+                  ui.text(item.providerId, { w: "full", truncate: true, size: 11, color: "text-weak" }),
+                ]),
+                selected && ui.icon("check", { size: 14, color: "icon-strong" }),
+              ])
             },
           }) : ui.text("No matching models", { color: "text-weak" }),
         ])

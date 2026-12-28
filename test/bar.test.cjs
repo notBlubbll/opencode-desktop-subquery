@@ -8,7 +8,7 @@ const code = ts.transpile(source, { target: ts.ScriptTarget.ES2021, module: ts.M
 function setup(options = {}) {
   const ui = { frame: (style, rows) => Object.assign(rows.flat(), {style}), row: (_, items) => items,
     field: x => x, button: x => x, badge: x => x, select:x=>x,
-    col:(_,items)=>items, virtualList:x=>x, text:text=>({text}) }
+    col:(style,items)=>({style,items}), virtualList:x=>x, text:text=>({text}), icon:icon=>({icon}) }
   const h = {
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
       providerId: "first", modelId: "org/example", variant: "high", busy: true },
@@ -131,11 +131,15 @@ test("model dropdown opens up, searches and applies without prompting", async ()
   h.button("first/org/example").onPress()
   assert.equal(h.open.side,"top")
   assert.equal(h.picker().style.fill,"bg-base")
-  assert.match(h.picker()[1].renderRow(0).text,/✓ org\/example/)
+  assert.equal(h.popup.width,316)
+  const selected = h.picker()[1].renderRow(0)
+  assert.equal(selected[0].style.align,"start")
+  assert.equal(selected[0].items[0].text,"org/example")
+  assert.equal(selected[1].icon,"check")
   h.picker()[0].editor.SetText("second")
   assert.equal(h.picker()[1].count,1)
   assert.equal(h.calls.length,0)
-  h.picker()[1].renderRow(0).onPress()
+  h.picker()[1].renderRow(0).style.onPress()
   await h.done
   assert.deepEqual(h.calls,[["POST","/api/session/ses_a/model",
     {model:{providerID:"second",id:"org/next"}},{server:"remote"}]])
@@ -168,7 +172,7 @@ test("invalid models and stale dropdowns never write", () => {
   const stale = h.picker()[1].renderRow(1)
   h.session = {...h.session,id:"ses_other"}
   h.routeChanged()
-  stale.onPress()
+  stale.style.onPress()
   for (const bad of ["provider/", "x/y#", "missing", "/empty", "no spaces/model"]) {
     h.field().editor.SetText(`/model ${bad}`)
     h.field().onSubmit()
