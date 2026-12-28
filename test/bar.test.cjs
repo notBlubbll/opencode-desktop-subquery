@@ -82,7 +82,7 @@ function setup(options = {}, editors = [], hotState) {
   h.bar = () => h.session.parentId ? h.render()[0] : h.render()
   h.button = label => {
     const [composer,actions] = h.bar()
-    return [...actions,...composer.items.flat()].find(x=>(x?.label ?? x?.text)===label)
+    return [...actions,...composer.items.flat()].find(x=>x?.text===label)
   }
   h.openModels = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-models").style.onPress()
   h.agent = () => h.bar()[0].items[0].find(x=>x?.style?.key==="subquery-agents").style
@@ -130,9 +130,8 @@ test("the vertical stack stays visible before, during and after a run", async ()
   const checkStack = () => {
     const stack = h.bar()[1]
     assert.equal(stack.style.direction,"col")
-    assert.deepEqual(stack.map(x=>x.label ?? x.text),["Steer","Force"])
+    assert.deepEqual(stack.map(x=>x.text),["Steer","Force"])
     assert.equal(stack[0].icon,"arrow-up")
-    assert.equal(stack[0].text,undefined)
   }
   checkStack()
   assert.equal(h.button("Force").disabled,true)

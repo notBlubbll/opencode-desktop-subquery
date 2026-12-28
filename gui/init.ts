@@ -597,8 +597,8 @@ export default plugin.defineWindow((ctx) => {
           gap: 8, px: compact ? 6 : 12, py: 8, fill: "bg-base", radius: 10, shadow: "raised",
         }, [
           composer,
-          ui.frame({ key: "delivery", direction: "col", w: 68, minW: 68, gap: 4 }, [
-            ui.button({ key: "steer", w: "full", h: 26, size: "small", icon: "arrow-up", label: "Steer",
+          ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
+            ui.button({ key: "steer", w: "full", h: 26, size: "small", icon: "arrow-up", text: "Steer",
               variant: "primary", disabled,
               help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
               onPress: view.Handler(() => send("steer")) }),

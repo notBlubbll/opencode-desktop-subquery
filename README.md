@@ -4,7 +4,7 @@ A native OpenCode Desktop plugin for messaging subagents, running session comman
 
 ![A completed subagent session showing a follow-up and the subagent's reply in OpenCode Desktop](docs/subquery.png)
 
-*Subquery in a completed session. The current version shows an up arrow for Steer with Force directly below it.*
+*Subquery in a completed session. The current version shows ↑ Steer with Force directly below it.*
 
 ## Install
 
@@ -18,7 +18,7 @@ Desktop loads the TypeScript directly. No build, external service, or API key is
 
 OpenCode 2.6.7 skips the native composer slot on child tabs. Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
 
-- **↑ (Steer)** or **Ctrl+Enter** (**Cmd+Enter** on macOS) resumes an idle session or delivers before the next model call. Enter inserts a newline. **Force** sits below the arrow and is disabled when idle.
+- **↑ Steer** or **Ctrl+Enter** (**Cmd+Enter** on macOS) resumes an idle session or delivers before the next model call. Enter inserts a newline. **Force** sits below Steer and is disabled when idle.
 - **Force** requires two clicks. The first turns the button red and changes it to **Force?**. Click again within three seconds to interrupt the current run, including running tools. Press Esc, edit the draft, or switch tabs to cancel confirmation. Once confirmed, Force waits up to 30 seconds for the original session to stop, then resumes it with your message as steering input. If OpenCode cannot confirm the stop, the draft and pending model stay in the bar. If delivery fails after the stop, the session may remain idle and the draft stays available.
 - Click **/** to list server commands, or type one directly, such as `/review branch-name`. Picking a server command keeps existing text as arguments. Use `//review` to send literal `/review` text. Commands are OpenCode session commands; shell execution and Desktop-only palette actions are outside the bar.
 - **`/compact`** requests a summary of the session history. It accepts no arguments.
