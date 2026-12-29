@@ -73,7 +73,9 @@ Click **+** at the left of the default toolbar to open Subquery’s menu. It use
 
 Click an attachment to remove it. OpenCode reads the selected files on the session’s server when you send a message or named command. Failed sends keep the attachments with the draft.
 
-Type `/ask What is still running?` to send the question directly to the agent in this tab. Subquery strips `/ask` and uses the usual message controls, including **Queue** and **Force**. Submitting `/ask` alone opens a dialog to add a question to your draft. Send confirmations such as **Sent to general** close after about 10 seconds.
+Type `/ask What is still running?` or `/btw What is still running?` to open a native side thread with this tab’s context. Either command alone opens side-thread history. Questions leave the running agent and pending model selection alone. Remove attachments first: OpenCode’s experimental side-thread API accepts text only. This requires Desktop’s built-in BTW panel and a server with side-thread support.
+
+Send confirmations such as **Sent to general** close after about 10 seconds.
 
 Use `//review` to send literal `/review` text. Use `/compact` to summarize the session history; it accepts no arguments or attachments.
 

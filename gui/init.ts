@@ -576,10 +576,11 @@ export default plugin.defineWindow((ctx) => {
           const choice = await menu.OpenAsync({
             anchorKey: "subquery-commands", side: "top", label: "Session commands",
             items: [
-              { id: "ask", title: "/ask", detail: "Ask this agent a question" },
+              { id: "ask", title: "/ask", detail: "Ask in a side thread" },
+              { id: "btw", title: "/btw", detail: "Ask in a side thread" },
               { id: "model", title: "/model", detail: "Select model" },
               { id: "compact", title: "/compact", detail: "Summarize history" },
-              ...(commands ?? []).filter(c => !["ask", "model", "compact"].includes(c.name))
+              ...(commands ?? []).filter(c => !["ask", "btw", "model", "compact"].includes(c.name))
                 .map(c => ({ id: c.name, title: `/${c.name}` })),
             ],
           })
@@ -660,17 +661,25 @@ export default plugin.defineWindow((ctx) => {
         }
         if (/^\/model\s/.test(text)) return stageModel(text.slice(6).trim(), text)
         const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
-        // /ask addresses this tab directly. Its argument is always prompt text,
-        // even when the question itself starts with a slash.
-        const ask = command?.[1] === "ask"
-        const promptText = ask ? text.slice(command[0].length) : text.startsWith("//") ? text.slice(1) : text
-        if (ask && !promptText.trim()) {
+        if (command && (command[1] === "ask" || command[1] === "btw")) {
+          if (draft.files.length) return popup("Remove attachments before asking a side question")
+          const question = text.slice(command[0].length).trim()
           run(async () => {
-            const question = await dialog.PromptAsync({ title: `Ask ${name}`, placeholder: "Your question",
-              confirmLabel: "Add to draft" })
-            if (!question?.trim() || !active() || message.Text() !== text) return
-            message.SetText(`/ask ${question.trim()}`)
-            message.Focus()
+            const path = `/api/experimental/session/${id}/side`
+            let instance = "threads"
+            if (question) {
+              const result = await server.RequestAsync<{data: {id: string}, message?: string}>(
+                "POST", path, { question }, { server: serverId })
+              const thread = result.json?.data?.id
+              if (!result.ok || !thread?.startsWith("ses_")) {
+                popup("Could not create side thread", "error", result.json?.message || "Check side-thread history before retrying. Your draft was kept.")
+                return
+              }
+              instance = thread
+              server.Invalidate(path)
+            }
+            if (active()) layout.OpenPanel("btw:main", { sessionId: id, instance, pane: "side" })
+            if (message.Text() === text) message.SetText("")
           })
           return
         }
@@ -688,12 +697,12 @@ export default plugin.defineWindow((ctx) => {
           }
           path = "compact"
           body = { delivery }
-        } else if (command && !ask) {
+        } else if (command) {
           path = "command"
           body = { name: command[1], text: text.slice(command[0].length), delivery }
         } else {
           path = "prompt"
-          body = { text: promptText, delivery,
+          body = { text: text.startsWith("//") ? text.slice(1) : text, delivery,
             ...(mode === "force" ? { resume: true } : {}) }
         }
         if (draft.files.length) body = { ...body, files: draft.files.map(({ uri, name }) => ({ uri, name })) }
@@ -732,14 +741,15 @@ export default plugin.defineWindow((ctx) => {
         const locked = !writable || draft.pending
         const disabled = locked || (!message.Text().trim() && !draft.files.length)
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
-        const confirming = armed?.key === key && busy && !disabled && !modelCommand
+        const side = /^\/(?:ask|btw)(?:\s|$)/.test(message.Text())
+        const confirming = armed?.key === key && busy && !disabled && !modelCommand && !side
         const trigger = { key: "subquery-commands", disabled: locked, onPress: view.Handler(pickCommand) }
         const commands = bottom
           ? ui.iconButton({ ...trigger, icon: "plus", variant: "ghost-muted", mr: 2, menuTrigger: true,
               label: "Add to prompt", help: "Files, commands and context" })
           : ui.button({ ...trigger, text: "/", label: "Session commands", variant: "outline" })
-        const askOnly = message.Text().trimEnd() === "/ask"
-        const forceSend = busy && !modelCommand && !askOnly
+        const forceSend = busy && !modelCommand && !side
+        const sideHelp = /^\/(?:ask|btw)\s*$/.test(message.Text()) ? "Open side-thread history" : "Ask in a side thread"
         const confirmHelp = "Click again to interrupt and send. Esc cancels."
         const forceHelp = "Click twice within 3 seconds to interrupt and send"
         // Queue is the non-interrupting Steer action. The arrow only forces a
@@ -755,19 +765,19 @@ export default plugin.defineWindow((ctx) => {
           : ui.frame({ key: "send", role: "button", focusable: !disabled, center: true, w: 28, h: 28,
             shrink: false, radius: 6, fill: "surface-inverse", shadow: "raised",
             hover: disabled ? undefined : "text-strong", opacity: disabled ? 0.4 : 1,
-            label: forceSend ? "Force send" : askOnly ? "Enter question" : "Send", disabled,
-            help: forceSend ? forceHelp : modelCommand ? "Select model for the next send" : askOnly ? "Enter question" : "Send",
+            label: forceSend ? "Force send" : side ? sideHelp : "Send", disabled,
+            help: forceSend ? forceHelp : modelCommand ? "Select model for the next send" : side ? sideHelp : "Send",
             onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }, [
               ui.icon("arrow-up", { size: 16, color: "bg-base" }),
             ]),
         ]) : ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [
           ui.button({ key: "steer", w: "full", grow: 1, size: "small", icon: "arrow-up", text: "Steer",
             variant: "primary", disabled,
-            help: modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
+            help: side ? sideHelp : modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
             onPress: view.Handler(() => send("steer")) }),
           ui.button({ key: "force", w: "full", grow: 1, size: "small",
             text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
-            disabled: disabled || !busy || modelCommand || askOnly,
+            disabled: disabled || !busy || modelCommand || side,
             help: confirming ? confirmHelp : busy ? forceHelp : "No running task to interrupt",
             onPress: view.Handler(() => send("force")) }),
         ])

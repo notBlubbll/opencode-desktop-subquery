@@ -33,7 +33,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   }
   const services = {
     System: { Now: () => h.now },
-    Layout: { Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
+    Layout: { OpenPanel: (...args) => h.panel = args, Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
     Store: { Value: (key,initial) => ({Get:()=>settings.get(key) ?? initial, Set:v=>settings.set(key,v)}) },
     Sessions: { Routed: () => h.session, Open: () => [h.session], RoutedChanged: {Connect: fn=>h.routeChanged=fn},
       Changed: {Connect: fn=>h.sessionChanged=fn} },
@@ -45,7 +45,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
       SelectAsync: async spec => { h.select = spec; return h.selected },
       ConfirmAsync: async spec => { h.confirm = spec; return h.approve?.() },
     },
-    Server: { IsLive: () => h.live, CanWrite: () => true, EncodeUri:encodeURIComponent, RequestAsync: async (...args) => {
+    Server: { Invalidate: path => h.invalidated = path, IsLive: () => h.live, CanWrite: () => true, EncodeUri:encodeURIComponent, RequestAsync: async (...args) => {
       if (args[1] === "/api/model") return {ok:true,json:{data:[
         {providerID:"first",id:"org/example",variants:[{id:"low"},{id:"high"}]},
         {providerID:"second",id:"org/next",variants:[{id:"max"}]},
@@ -63,6 +63,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
       if (args[1].endsWith("/interrupt?resume=false") && h.interrupt) return h.interrupt()
       if (args[1].endsWith("/wait")) return h.waitIdle ? h.waitIdle() : {ok:true}
       if (args[1].endsWith("/model") && h.updateModel) return h.updateModel()
+      if (args[1].endsWith("/side")) return {ok:h.ok,json:{data:{id:"ses_side"}}}
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choices?.shift() ?? h.choice } },
@@ -603,52 +604,56 @@ test("command picker keeps arguments and the up arrow sends exactly once", async
   assert.equal(h.field().editor.Text(),"")
 })
 
-test("/ask from the command menu sends the question as a subagent prompt, never a named command", async () => {
+for (const alias of ["ask","btw"]) test(`/${alias} opens a native side thread while busy`, async () => {
   const h = setup({},[],undefined,new Map())
   h.field().editor.SetText("What is running?\nInclude status.")
-  await h.plus("commands","ask")
-  assert.ok(h.menu.items.some(item=>item.title==="/ask"))
-  assert.equal(h.field().editor.Text(),"/ask What is running?\nInclude status.")
-  h.button("Queue").onPress()
+  await h.plus("commands",alias)
+  assert.ok(h.menu.items.some(item=>item.title==="/"+alias))
+  assert.equal(h.field().editor.Text(),`/${alias} What is running?\nInclude status.`)
+  h.toolbar().at(-1).at(-1).style.onPress()
   await h.done
   assert.deepEqual(h.calls.slice(1),[
-    ["POST","/api/session/ses_a/prompt",{text:"What is running?\nInclude status.",delivery:"steer"},{server:"remote"}],
+    ["POST","/api/experimental/session/ses_a/side",{question:"What is running?\nInclude status."},{server:"remote"}],
   ])
+  assert.equal(h.invalidated,"/api/experimental/session/ses_a/side")
+  assert.deepEqual(h.panel,["btw:main",{sessionId:"ses_a",instance:"ses_side",pane:"side"}])
   assert.equal(h.field().editor.Text(),"")
 })
 
-test("bare /ask collects a draft without interrupting or sending and //ask stays literal", async () => {
+test("bare /ask opens history and //ask stays literal", async () => {
   const h = setup({},[],undefined,new Map())
   h.field().editor.SetText("/ask")
-  h.answer = "What changed?"
   h.toolbar().at(-1).at(-1).style.onPress()
   await h.done
   assert.deepEqual(h.calls,[])
-  assert.equal(h.field().editor.Text(),"/ask What changed?")
+  assert.deepEqual(h.panel,["btw:main",{sessionId:"ses_a",instance:"threads",pane:"side"}])
+  assert.equal(h.field().editor.Text(),"")
   h.session.busy = false
-  h.field().onSubmit()
-  await h.done
-  assert.equal(h.calls[0][2].text,"What changed?")
   h.field().editor.SetText("//ask literal")
   h.field().onSubmit()
   await h.done
-  assert.equal(h.calls[1][2].text,"/ask literal")
+  assert.equal(h.calls[0][2].text,"/ask literal")
 })
 
-test("/ask Force preserves files and staged model and treats slash arguments as text", async () => {
+test("side questions reject attachments and preserve the draft on errors", async () => {
   const h = setup()
   h.session.serverId = "local"
   h.field().editor.SetText("/model first/org/example#low")
   h.field().onSubmit()
   h.bar().style.onFileDrop({paths:["/project/example.txt"]})
   h.field().editor.SetText("/ask /review does what?")
-  h.button("Force").onPress()
+  assert.equal(h.button("Force").disabled,true)
+  h.field().onSubmit()
   assert.deepEqual(h.calls,[])
-  h.button("Force?").onPress()
-  await h.done
-  assert.deepEqual(h.calls.map(x=>x[1].split("/").pop()),["interrupt?resume=false","wait","model","prompt"])
-  assert.deepEqual(h.calls.at(-1)[2],{text:"/review does what?",delivery:"steer",resume:true,
-    files:[{uri:"file:///project/example.txt",name:"example.txt"}]})
+  assert.match(h.toasts.at(-1).title,/attachments/)
+  const failed = setup()
+  failed.ok = false
+  failed.field().editor.SetText("/btw /review does what?")
+  failed.field().onSubmit()
+  await failed.done
+  assert.equal(failed.calls[0][2].question,"/review does what?")
+  assert.equal(failed.panel,undefined)
+  assert.equal(failed.field().editor.Text(),"/btw /review does what?")
 })
 
 test("Subquery popups automatically close, including delivery errors", async () => {
