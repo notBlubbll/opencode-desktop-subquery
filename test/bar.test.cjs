@@ -12,7 +12,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
     field: x => x, button: x => x, iconButton: x => x, badge: x => x, select:x=>x,
     col:(style,items)=>({style,items}), virtualList:x=>x, text:(text,style)=>({text,...style}), icon:(icon,style)=>({icon,...style}) }
   const h = {
-    now: 0, toasts: [],
+    now: 0, toasts: [], dismissed: [],
     session: { id: "ses_a", parentId: "ses_main", serverId: "remote", directory: "/project",
       providerId: "first", modelId: "org/example", variant: "high", agent: "general", busy: true },
     calls: [], ok: true, live: true, choice: null, slots: {}, right: 0, width: 1200,
@@ -70,6 +70,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
     Toast: { Show(spec) {
       h.toasts.push(spec)
       if (spec.variant === "error") h.error = spec.title
+      return { Dismiss: () => h.dismissed.push(spec) }
     } },
   }
   const ctx = {
@@ -602,6 +603,54 @@ test("command picker keeps arguments and the up arrow sends exactly once", async
   assert.equal(h.field().editor.Text(),"")
 })
 
+test("/ask from the command menu sends the question as a subagent prompt, never a named command", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.field().editor.SetText("What is running?\nInclude status.")
+  await h.plus("commands","ask")
+  assert.ok(h.menu.items.some(item=>item.title==="/ask"))
+  assert.equal(h.field().editor.Text(),"/ask What is running?\nInclude status.")
+  h.button("Queue").onPress()
+  await h.done
+  assert.deepEqual(h.calls.slice(1),[
+    ["POST","/api/session/ses_a/prompt",{text:"What is running?\nInclude status.",delivery:"steer"},{server:"remote"}],
+  ])
+  assert.equal(h.field().editor.Text(),"")
+})
+
+test("bare /ask collects a draft without interrupting or sending and //ask stays literal", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.field().editor.SetText("/ask")
+  h.answer = "What changed?"
+  h.toolbar().at(-1).at(-1).style.onPress()
+  await h.done
+  assert.deepEqual(h.calls,[])
+  assert.equal(h.field().editor.Text(),"/ask What changed?")
+  h.session.busy = false
+  h.field().onSubmit()
+  await h.done
+  assert.equal(h.calls[0][2].text,"What changed?")
+  h.field().editor.SetText("//ask literal")
+  h.field().onSubmit()
+  await h.done
+  assert.equal(h.calls[1][2].text,"/ask literal")
+})
+
+test("/ask Force preserves files and staged model and treats slash arguments as text", async () => {
+  const h = setup()
+  h.session.serverId = "local"
+  h.field().editor.SetText("/model first/org/example#low")
+  h.field().onSubmit()
+  h.bar().style.onFileDrop({paths:["/project/example.txt"]})
+  h.field().editor.SetText("/ask /review does what?")
+  h.button("Force").onPress()
+  assert.deepEqual(h.calls,[])
+  h.button("Force?").onPress()
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[1].split("/").pop()),["interrupt?resume=false","wait","model","prompt"])
+  assert.deepEqual(h.calls.at(-1)[2],{text:"/review does what?",delivery:"steer",resume:true,
+    files:[{uri:"file:///project/example.txt",name:"example.txt"}]})
+})
+
 test("Subquery popups automatically close, including delivery errors", async () => {
   const h = setup()
   h.field().editor.SetText("/compact invalid")
@@ -615,8 +664,13 @@ test("Subquery popups automatically close, including delivery errors", async () 
   h.field().onSubmit()
   await h.done
   assert.deepEqual(h.toasts.map(t=>[t.variant,t.persistent,t.duration]),[
-    ["default",false,3],["error",false,5],["success",false,2],
+    ["default",false,3],["error",false,5],["success",false,10],
   ])
+  assert.equal(h.toasts[2].title,"Sent to general")
+  h.advance(9999)
+  assert.deepEqual(h.dismissed,h.toasts.slice(0,2))
+  h.advance(1)
+  assert.deepEqual(h.dismissed,h.toasts)
 })
 
 test("literal slash and failed delivery preserve the original draft", async () => {

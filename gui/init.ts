@@ -110,10 +110,12 @@ export default plugin.defineWindow((ctx) => {
   const popover = ctx.GetService("Popover")
   const filter = ctx.CreateEditor()
   const toast = ctx.GetService("Toast")
-  // Toast.Error stays open until dismissed. Give every Subquery popup a timeout.
-  function popup(title: string, variant: "default" | "success" | "error" = "default", description?: string) {
-    const duration = variant === "error" ? 5 : variant === "success" ? 2 : 3
-    toast.Show({ title, description, variant, persistent: false, duration })
+  function popup(title: string, variant: "default" | "success" | "error" = "default", description?: string,
+    duration = variant === "error" ? 5 : variant === "success" ? 2 : 3) {
+    const handle = toast.Show({ title, description, variant, persistent: false, duration })
+    // Desktop pauses its own countdown while the toast stack is expanded or hidden.
+    // Dismiss is idempotent and only affects this notification.
+    setTimeout(() => handle.Dismiss(), duration * 1000)
   }
 
   const changed = ctx.CreateSignal()
@@ -574,9 +576,10 @@ export default plugin.defineWindow((ctx) => {
           const choice = await menu.OpenAsync({
             anchorKey: "subquery-commands", side: "top", label: "Session commands",
             items: [
+              { id: "ask", title: "/ask", detail: "Ask this agent a question" },
               { id: "model", title: "/model", detail: "Select model" },
               { id: "compact", title: "/compact", detail: "Summarize history" },
-              ...(commands ?? []).filter(c => c.name !== "model" && c.name !== "compact")
+              ...(commands ?? []).filter(c => !["ask", "model", "compact"].includes(c.name))
                 .map(c => ({ id: c.name, title: `/${c.name}` })),
             ],
           })
@@ -657,6 +660,20 @@ export default plugin.defineWindow((ctx) => {
         }
         if (/^\/model\s/.test(text)) return stageModel(text.slice(6).trim(), text)
         const command = /^\/([\w.:-]+)(?:\s+|$)/.exec(text)
+        // /ask addresses this tab directly. Its argument is always prompt text,
+        // even when the question itself starts with a slash.
+        const ask = command?.[1] === "ask"
+        const promptText = ask ? text.slice(command[0].length) : text.startsWith("//") ? text.slice(1) : text
+        if (ask && !promptText.trim()) {
+          run(async () => {
+            const question = await dialog.PromptAsync({ title: `Ask ${name}`, placeholder: "Your question",
+              confirmLabel: "Add to draft" })
+            if (!question?.trim() || !active() || message.Text() !== text) return
+            message.SetText(`/ask ${question.trim()}`)
+            message.Focus()
+          })
+          return
+        }
         const delivery = "steer"
         let path: string
         let body: object
@@ -671,12 +688,12 @@ export default plugin.defineWindow((ctx) => {
           }
           path = "compact"
           body = { delivery }
-        } else if (command) {
+        } else if (command && !ask) {
           path = "command"
           body = { name: command[1], text: text.slice(command[0].length), delivery }
         } else {
           path = "prompt"
-          body = { text: text.startsWith("//") ? text.slice(1) : text, delivery,
+          body = { text: promptText, delivery,
             ...(mode === "force" ? { resume: true } : {}) }
         }
         if (draft.files.length) body = { ...body, files: draft.files.map(({ uri, name }) => ({ uri, name })) }
@@ -707,7 +724,7 @@ export default plugin.defineWindow((ctx) => {
           draft.files = []
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
-          popup(`Sent to ${name}`, "success")
+          popup(`Sent to ${name}`, "success", undefined, 10)
         })
       }
 
@@ -721,7 +738,8 @@ export default plugin.defineWindow((ctx) => {
           ? ui.iconButton({ ...trigger, icon: "plus", variant: "ghost-muted", mr: 2, menuTrigger: true,
               label: "Add to prompt", help: "Files, commands and context" })
           : ui.button({ ...trigger, text: "/", label: "Session commands", variant: "outline" })
-        const forceSend = busy && !modelCommand
+        const askOnly = message.Text().trimEnd() === "/ask"
+        const forceSend = busy && !modelCommand && !askOnly
         const confirmHelp = "Click again to interrupt and send. Esc cancels."
         const forceHelp = "Click twice within 3 seconds to interrupt and send"
         // Queue is the non-interrupting Steer action. The arrow only forces a
@@ -737,8 +755,8 @@ export default plugin.defineWindow((ctx) => {
           : ui.frame({ key: "send", role: "button", focusable: !disabled, center: true, w: 28, h: 28,
             shrink: false, radius: 6, fill: "surface-inverse", shadow: "raised",
             hover: disabled ? undefined : "text-strong", opacity: disabled ? 0.4 : 1,
-            label: forceSend ? "Force send" : "Send", disabled,
-            help: forceSend ? forceHelp : modelCommand ? "Select model for the next send" : "Send",
+            label: forceSend ? "Force send" : askOnly ? "Enter question" : "Send", disabled,
+            help: forceSend ? forceHelp : modelCommand ? "Select model for the next send" : askOnly ? "Enter question" : "Send",
             onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }, [
               ui.icon("arrow-up", { size: 16, color: "bg-base" }),
             ]),
@@ -749,7 +767,7 @@ export default plugin.defineWindow((ctx) => {
             onPress: view.Handler(() => send("steer")) }),
           ui.button({ key: "force", w: "full", grow: 1, size: "small",
             text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
-            disabled: disabled || !busy || modelCommand,
+            disabled: disabled || !busy || modelCommand || askOnly,
             help: confirming ? confirmHelp : busy ? forceHelp : "No running task to interrupt",
             onPress: view.Handler(() => send("force")) }),
         ])
