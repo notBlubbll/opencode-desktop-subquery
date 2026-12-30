@@ -18,14 +18,9 @@ Open the subagent’s tab and type in the field below its status line. If the ta
 
 ![Subquery’s default toolbar in a completed subagent tab, with red arrows connecting the Test draft and Send button to the posted message](docs/send-follow-up.png)
 
-While the subagent is running, choose when it should receive your message:
+While a subagent is running, **Queue**, **↑ Send**, **Shift+Enter** and **Ctrl+Enter** (**Cmd+Enter** on macOS) all steer it before the next model call. Running tools finish first. This keeps the original job active so the parent doesn’t receive a premature cancellation and launch a duplicate. **Enter** alone inserts a newline.
 
-| Action | What happens |
-| --- | --- |
-| **Queue** | Lets the current work continue and delivers your message before the next model call using OpenCode’s `steer` mode. |
-| **↑ Send** → **Force?** | Interrupts the current run, including running tools, then resumes the session with your message. |
-| **Ctrl+Enter** (**Cmd+Enter** on macOS) | Steers a running agent or resumes an idle one. **Enter** alone inserts a newline. |
-| **Shift+Enter** | Force-sends immediately, interrupting a running agent without a second confirmation. Sends normally when idle. |
+**Force is available only in regular sessions** with Subquery enabled. While busy, **Shift+Enter** interrupts immediately and **↑ Send** asks for confirmation. **Queue** and **Ctrl+Enter** still steer.
 
 To confirm an interruption, click the red **Force?** button within three seconds. Press **Esc**, edit the draft, or switch tabs to cancel confirmation. Subquery waits up to 30 seconds for the run to stop. If it cannot confirm the stop, it keeps your draft and pending model. If delivery fails after the stop, the session may remain idle.
 
@@ -90,7 +85,7 @@ The default layout places the input below the subagent’s status line. The tool
 
 ![Completed subagent tab with the follow-up field and default toolbar below the Done status line](docs/subquery.png)
 
-Run **Subquery: Toggle bottom toolbar** from the command palette to switch to the stacked layout. It places **↑ Steer** and **Force** beside the input and opens the command list directly with **/**. Run the command again to restore the default layout. Subquery remembers your choice.
+Run **Subquery: Toggle bottom toolbar** from the command palette to switch to the stacked layout. It places **↑ Steer** beside the input, adds **Force** in regular sessions, and opens the command list directly with **/**. Run the command again to restore the default layout. Subquery remembers your choice.
 
 OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/src/shell/view/composer/dock.rs#L664-L681). The bottom toolbar follows [Desktop's composer layout](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/crates/session-view/src/composer/view.rs#L315-L405) using the plugin API's native multiline field. Desktop's full composer, including its attachment tray and inline mentions, cannot be mounted by a plugin.
 

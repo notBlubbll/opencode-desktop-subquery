@@ -651,13 +651,16 @@ export default plugin.defineWindow((ctx) => {
       }
 
       draft.forceShortcut = () => {
-        const force = sessions.Routed()?.busy && !/^\/model(?:\s|$)/.test(message.Text())
+        const force = !parentId && sessions.Routed()?.busy && !/^\/model(?:\s|$)/.test(message.Text())
         send(force ? "force" : "steer", true)
       }
 
       function send(mode: "steer" | "force", fromShortcut = false) {
         const text = message.Text()
         if ((!text.trim() && !draft.files.length) || draft.pending || !active()) return
+        // Interrupt settles the parent's tracked job as cancelled, even if we
+        // immediately resume the same child. Keep every child send in that job.
+        if (parentId) mode = "steer"
         if (mode !== "force") disarm()
         if (mode === "force" && ((!fromShortcut && !busy) || !sessions.Routed()?.busy)) return
         if (mode !== "steer" && /^\/model(?:\s|$)/.test(text)) return
@@ -749,22 +752,22 @@ export default plugin.defineWindow((ctx) => {
         const disabled = locked || (!message.Text().trim() && !draft.files.length)
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
         const side = /^\/(?:ask|btw)(?:\s|$)/.test(message.Text())
-        const confirming = armed?.key === key && busy && !disabled && !modelCommand && !side
+        const showQueue = busy && !modelCommand && !side
+        const forceSend = showQueue && !parentId
+        const confirming = armed?.key === key && forceSend && !disabled
         const trigger = { key: "subquery-commands", disabled: locked, onPress: view.Handler(pickCommand) }
         const commands = bottom
           ? ui.iconButton({ ...trigger, icon: "plus", variant: "ghost-muted", mr: 2, menuTrigger: true,
               label: "Add to prompt", help: "Files, commands and context" })
           : ui.button({ ...trigger, text: "/", label: "Session commands", variant: "outline" })
-        const forceSend = busy && !modelCommand && !side
         const sideHelp = /^\/(?:ask|btw)\s*$/.test(message.Text()) ? "Open side-thread history" : "Ask in a side thread"
         const confirmHelp = "Click again to interrupt and send. Esc cancels."
         const forceHelp = "Click twice within 3 seconds or press Shift+Enter to interrupt and send"
-        // Queue is the non-interrupting Steer action. The arrow only forces a
-        // running session, and its right edge stays fixed during confirmation.
+        const steerHelp = "Steer before the next model call without interrupting"
         const actions = bottom ? ui.frame({ key: "delivery", direction: "row",
           h: 28, align: "center", gap: 4, shrink: false }, [
-          ...(forceSend ? [ui.button({ key: "queue", text: "Queue", size: "small",
-            variant: "outline", disabled, help: "Steer before the next model call without interrupting",
+          ...(showQueue ? [ui.button({ key: "queue", text: "Queue", size: "small",
+            variant: "outline", disabled, help: steerHelp,
             onPress: view.Handler(() => send("steer")) })] : []),
           confirming ? ui.button({ key: "send", w: 68, h: 28, text: "Force?", variant: "danger",
             label: "Confirm force send", help: confirmHelp, onPress: view.Handler(() => send("force")) })
@@ -773,7 +776,7 @@ export default plugin.defineWindow((ctx) => {
             shrink: false, radius: 6, fill: "surface-inverse", shadow: "raised",
             hover: disabled ? undefined : "text-strong", opacity: disabled ? 0.4 : 1,
             label: forceSend ? "Force send" : side ? sideHelp : "Send", disabled,
-            help: forceSend ? forceHelp : modelCommand ? "Select model for the next send" : side ? sideHelp : "Send",
+            help: forceSend ? forceHelp : showQueue ? steerHelp : modelCommand ? "Select model for the next send" : side ? sideHelp : "Send",
             onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }, [
               ui.icon("arrow-up", { size: 16, color: "bg-base" }),
             ]),
@@ -782,11 +785,11 @@ export default plugin.defineWindow((ctx) => {
             variant: "primary", disabled,
             help: side ? sideHelp : modelCommand ? "Select model for the next send" : busy ? "Steer before the next model call" : "Send and resume this session",
             onPress: view.Handler(() => send("steer")) }),
-          ui.button({ key: "force", w: "full", grow: 1, size: "small",
+          ...(!parentId ? [ui.button({ key: "force", w: "full", grow: 1, size: "small",
             text: confirming ? "Force?" : "Force", variant: confirming ? "danger" : "outline",
             disabled: disabled || !busy || modelCommand || side,
             help: confirming ? confirmHelp : busy ? forceHelp : "No running task to interrupt",
-            onPress: view.Handler(() => send("force")) }),
+            onPress: view.Handler(() => send("force")) })] : []),
         ])
         const modelButtons = selection !== current ? [
           ui.button({ key: "clear-model", text: "Cancel", size: "small", variant: "outline", disabled: locked,

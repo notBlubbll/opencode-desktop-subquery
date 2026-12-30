@@ -117,8 +117,33 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   return h
 }
 
-for (const bottom of [true,false]) test(`Shift+Enter forces immediately when busy and sends normally when idle (bottom=${bottom})`, async () => {
+function regular(...args) {
+  const h = setup(...args)
+  h.session.parentId = undefined
+  h.toggle()
+  return h
+}
+
+for (const bottom of [true,false]) test(`busy child stays on the tracked job for every send control (bottom=${bottom})`, async () => {
   const h = setup({},[],undefined,new Map([["bottom-toolbar",bottom]]))
+  assert.equal(h.button("Force"),undefined)
+  const controls = [
+    () => h.field().editor.press("Shift+Enter"),
+    () => h.field().onSubmit(),
+    () => h.button(bottom ? "Queue" : "Steer").onPress(),
+  ]
+  if (bottom) controls.push(() => h.toolbar().at(-1).at(-1).style.onPress())
+  for (const [i,press] of controls.entries()) {
+    h.field().editor.SetText(`nudge ${i}`)
+    press()
+    await h.done
+    assert.equal(h.calls.length,i+1)
+    assert.deepEqual(h.calls[i],["POST","/api/session/ses_a/prompt",{text:`nudge ${i}`,delivery:"steer"},{server:"remote"}])
+  }
+})
+
+for (const bottom of [true,false]) test(`regular Shift+Enter forces immediately when busy and sends normally when idle (bottom=${bottom})`, async () => {
+  const h = regular({},[],undefined,new Map([["bottom-toolbar",bottom]]))
   const {editor,keys} = h.field()
   assert.ok(keys.includes("Shift+Enter"))
   editor.SetText("interrupt")
@@ -153,7 +178,7 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
   h.field().editor.SetText("/model second/org/next#max")
   h.field().onSubmit()
   h.field().editor.SetText("first\nsecond")
-  h.button("Force").onPress()
+  assert.equal(h.button("Force"),undefined)
   h["toggle-bottom-toolbar"]()
   const [input,toolbar] = h.bar()
   assert.equal(input[0].multiline,true)
@@ -221,7 +246,7 @@ test("bottom input matches Desktop's 45 pt single-line box above a 44 pt toolbar
 })
 
 test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends normally", async () => {
-  const h = setup({},[],undefined,new Map())
+  const h = regular({},[],undefined,new Map())
   const actions = () => h.toolbar().at(-1)
   const arrow = () => actions().at(-1).style ?? actions().at(-1)
   assert.equal(h.bar()[0].style.key,"input")
@@ -289,7 +314,7 @@ test("plus offers Desktop actions; commands keep arguments and accept file attac
 
 test("file-only drafts survive failed sends and reload, stay isolated, and disarm Force on removal", async () => {
   const settings = new Map(), editors = []
-  const h = setup({},editors,undefined,settings)
+  const h = regular({},editors,undefined,settings)
   h.session.serverId = "local"
   h.pick = () => ["/work/café.png"]
   assert.ok(h.field().keys.includes("Mod+U"))
@@ -304,7 +329,7 @@ test("file-only drafts survive failed sends and reload, stay isolated, and disar
   h.button("Queue").onPress()
   await h.done
   assert.equal(h.files().length,1)
-  const reload = setup({},editors,h.save(),settings)
+  const reload = regular({},editors,h.save(),settings)
   assert.equal(reload.files().length,0)
   reload.session.serverId = "local"
   reload.field().editor.SetText("/compact")
@@ -335,9 +360,8 @@ test("Context searches the session project and remote tabs never send local path
   assert.equal(h.files().length,1)
   h.field().editor.SetText("check this")
   h.toolbar().at(-1).at(-1).style.onPress()
-  h.button("Force?").onPress()
   await h.done
-  assert.deepEqual(h.calls.at(-1)[2],{text:"check this",delivery:"steer",resume:true,
+  assert.deepEqual(h.calls.at(-1)[2],{text:"check this",delivery:"steer",
     files:[{uri:"file:///project/test/bar%20%231.ts",name:h.selected.slice(5)}]})
 })
 
@@ -427,7 +451,7 @@ test("cancelled, hidden and stale agent choices cannot update a session", async 
 })
 
 test("the button stack shares the editor's height before, during and after a run", async () => {
-  const h = setup()
+  const h = regular()
   const checkStack = () => {
     const row = h.bar()[1]
     assert.equal(row.style.direction,"row")
@@ -462,7 +486,7 @@ test("the button stack shares the editor's height before, during and after a run
 })
 
 test("Force expires after three seconds even when the timer callback is late", () => {
-  const h = setup()
+  const h = regular()
   h.field().editor.SetText("change direction")
   h.button("Force").onPress()
   assert.equal(h.button("Force?").variant,"danger")
@@ -480,7 +504,7 @@ test("Force expires after three seconds even when the timer callback is late", (
 })
 
 test("Escape, edits, tab changes and the end of a run disarm Force", () => {
-  const h = setup()
+  const h = regular()
   h.field().editor.SetText("draft")
   for (const cancel of [
     () => h.bar().style.onKey({keyName:"Escape"}),
@@ -499,7 +523,7 @@ test("Escape, edits, tab changes and the end of a run disarm Force", () => {
 })
 
 test("Force awaits confirmation and stop, ignores extra clicks and steers the original session", async () => {
-  const h = setup()
+  const h = regular()
   let finish
   h.interrupt = () => new Promise(resolve=>finish=resolve)
   h.field().editor.SetText("change direction")
@@ -525,7 +549,7 @@ test("Force awaits confirmation and stop, ignores extra clicks and steers the or
 })
 
 test("Force stops on interrupt failure and keeps the message on send failure", async () => {
-  const h = setup()
+  const h = regular()
   h.field().editor.SetText("/review local")
   h.ok = false
   h.button("Force").onPress()
@@ -671,7 +695,7 @@ test("side questions reject attachments and preserve the draft on errors", async
   h.field().onSubmit()
   h.bar().style.onFileDrop({paths:["/project/example.txt"]})
   h.field().editor.SetText("/ask /review does what?")
-  assert.equal(h.button("Force").disabled,true)
+  assert.equal(h.button("Force"),undefined)
   h.field().onSubmit()
   assert.deepEqual(h.calls,[])
   assert.match(h.toasts.at(-1).title,/attachments/)
@@ -895,7 +919,7 @@ test("short and empty results retain a real width, constrained on narrow windows
 })
 
 test("/model stages locally, /compact skips it and Ctrl+Enter consumes it on a command", async () => {
-  const h = setup()
+  const h = regular()
   h.field().editor.SetText("/model new/org/model")
   assert.equal(h.button("Queue"),undefined)
   assert.equal(h.button("Force").disabled,true)
@@ -938,7 +962,7 @@ test("pending choices stay with the draft across hot reloads and can be cleared"
 })
 
 test("Force keeps the model and message pending if the old run does not settle", async () => {
-  const h = setup()
+  const h = regular()
   h.field().editor.SetText("/model second/org/next#max")
   h.field().onSubmit()
   h.field().editor.SetText("hold this")
@@ -961,7 +985,7 @@ test("Force keeps the model and message pending if the old run does not settle",
 })
 
 test("Force interrupts before changing the model and waits for success on the original tab", async () => {
-  const h = setup()
+  const h = regular()
   let finish
   const updating = new Promise(resolve => {
     h.updateModel = () => new Promise(done=>{ finish=done; resolve() })
