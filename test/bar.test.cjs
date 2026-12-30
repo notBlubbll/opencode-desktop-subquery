@@ -117,6 +117,35 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   return h
 }
 
+for (const bottom of [true,false]) test(`Shift+Enter forces immediately when busy and sends normally when idle (bottom=${bottom})`, async () => {
+  const h = setup({},[],undefined,new Map([["bottom-toolbar",bottom]]))
+  const {editor,keys} = h.field()
+  assert.ok(keys.includes("Shift+Enter"))
+  editor.SetText("interrupt")
+  editor.press("Shift+Enter")
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[1].split("/").pop()),["interrupt?resume=false","wait","prompt"])
+  assert.deepEqual(h.calls.at(-1)[2],{text:"interrupt",delivery:"steer",resume:true})
+  h.session.busy = false
+  editor.SetText("idle")
+  editor.press("Shift+Enter")
+  await h.done
+  assert.equal(h.calls.length,4)
+  assert.deepEqual(h.calls.at(-1)[2],{text:"idle",delivery:"steer"})
+})
+
+test("Shift+Enter leaves the current run alone for model and side commands", async () => {
+  const h = setup()
+  const {editor} = h.field()
+  editor.SetText("/model first/org/example#low")
+  editor.press("Shift+Enter")
+  assert.deepEqual(h.calls,[])
+  editor.SetText("/btw status?")
+  editor.press("Shift+Enter")
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[1]),["/api/experimental/session/ses_a/side"])
+})
+
 test("bottom toolbar follows Desktop spacing and preserves the draft and staged model", async () => {
   const settings = new Map([["bottom-toolbar",false]]), editors = []
   const h = setup({},editors,undefined,settings)

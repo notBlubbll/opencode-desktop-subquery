@@ -25,6 +25,7 @@ While the subagent is running, choose when it should receive your message:
 | **Queue** | Lets the current work continue and delivers your message before the next model call using OpenCode’s `steer` mode. |
 | **↑ Send** → **Force?** | Interrupts the current run, including running tools, then resumes the session with your message. |
 | **Ctrl+Enter** (**Cmd+Enter** on macOS) | Steers a running agent or resumes an idle one. **Enter** alone inserts a newline. |
+| **Shift+Enter** | Force-sends immediately, interrupting a running agent without a second confirmation. Sends normally when idle. |
 
 To confirm an interruption, click the red **Force?** button within three seconds. Press **Esc**, edit the draft, or switch tabs to cancel confirmation. Subquery waits up to 30 seconds for the run to stop. If it cannot confirm the stop, it keeps your draft and pending model. If delivery fails after the stop, the session may remain idle.
 

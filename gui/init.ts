@@ -60,6 +60,7 @@ type Draft = {
   files: Attachment[]
   pickFiles?: () => void
   shortcut?: (text: string) => void
+  forceShortcut?: () => void
 }
 
 type AgentEntry = {
@@ -153,6 +154,7 @@ export default plugin.defineWindow((ctx) => {
     editor.KeyPressed.Connect(k => {
       if (k === "Escape" && armed?.key === key) disarm()
       if (k === "Mod+U") drafts.get(key)?.pickFiles?.()
+      if (k === "Shift+Enter") drafts.get(key)?.forceShortcut?.()
     })
     return editor
   }
@@ -648,11 +650,16 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
-      function send(mode: "steer" | "force") {
+      draft.forceShortcut = () => {
+        const force = sessions.Routed()?.busy && !/^\/model(?:\s|$)/.test(message.Text())
+        send(force ? "force" : "steer", true)
+      }
+
+      function send(mode: "steer" | "force", fromShortcut = false) {
         const text = message.Text()
         if ((!text.trim() && !draft.files.length) || draft.pending || !active()) return
         if (mode !== "force") disarm()
-        if (mode === "force" && (!busy || !sessions.Routed()?.busy)) return
+        if (mode === "force" && ((!fromShortcut && !busy) || !sessions.Routed()?.busy)) return
         if (mode !== "steer" && /^\/model(?:\s|$)/.test(text)) return
         if (text.trimEnd() === "/model") {
           message.SetText("")
@@ -706,7 +713,7 @@ export default plugin.defineWindow((ctx) => {
             ...(mode === "force" ? { resume: true } : {}) }
         }
         if (draft.files.length) body = { ...body, files: draft.files.map(({ uri, name }) => ({ uri, name })) }
-        if (mode === "force" && !confirmForce(key, text)) return
+        if (mode === "force" && !fromShortcut && !confirmForce(key, text)) return
         const nextModel = path === "compact" ? undefined : draft.nextModel
         const before = modelName(sessions.Routed()!)
         run(async () => {
@@ -751,7 +758,7 @@ export default plugin.defineWindow((ctx) => {
         const forceSend = busy && !modelCommand && !side
         const sideHelp = /^\/(?:ask|btw)\s*$/.test(message.Text()) ? "Open side-thread history" : "Ask in a side thread"
         const confirmHelp = "Click again to interrupt and send. Esc cancels."
-        const forceHelp = "Click twice within 3 seconds to interrupt and send"
+        const forceHelp = "Click twice within 3 seconds or press Shift+Enter to interrupt and send"
         // Queue is the non-interrupting Steer action. The arrow only forces a
         // running session, and its right edge stays fixed during confirmation.
         const actions = bottom ? ui.frame({ key: "delivery", direction: "row",
@@ -858,7 +865,7 @@ export default plugin.defineWindow((ctx) => {
               // Desktop code_field.rs reads these even though the SDK omits them.
               // Scroll at the last full line so the viewport never clips the caret.
               ...(bottom ? { minRows: 1, maxRows: Math.floor((FIELD_MAX_H - 2 * FIELD_PAD) / 17.5) } : {}),
-              keys: confirming ? ["Escape", "Mod+U"] : ["Mod+U"],
+              keys: confirming ? ["Escape", "Mod+U", "Shift+Enter"] : ["Mod+U", "Shift+Enter"],
               multiline: true, readOnly: draft.pending,
               placeholder: !writable ? "Server offline or read-only" :
                 bottom ? "Add follow-up, / for commands, @ for context…" : `Message ${name} or /command · Ctrl+Enter`,
