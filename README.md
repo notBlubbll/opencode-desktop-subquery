@@ -18,7 +18,9 @@ Open the subagent’s tab and type in the field below its status line. If the ta
 
 ![Subquery’s default toolbar in a completed subagent tab, with red arrows connecting the Test draft and Send button to the posted message](docs/send-follow-up.png)
 
-While a subagent is running, **Queue**, **↑ Send**, **Shift+Enter** and **Ctrl+Enter** (**Cmd+Enter** on macOS) all steer it before the next model call. Running tools finish first. This keeps the original job active so the parent doesn’t receive a premature cancellation and launch a duplicate. **Enter** alone inserts a newline.
+While a subagent is running, **Queue**, **↑ Send** and **Ctrl+Enter** (**Cmd+Enter** on macOS) steer it before the next model call. **Enter** alone inserts a newline.
+
+**Shift+Enter** sends the steer first, then asks OpenCode to move eligible blocking tools into the background so the subagent can respond sooner. Those tools keep running and may still edit files. This preserves the parent’s tracked job and cannot interrupt an active model response. If backgrounding fails, the message is still queued. Idle subagents receive a normal send.
 
 **Force is available only in regular sessions** with Subquery enabled. While busy, **Shift+Enter** interrupts immediately and **↑ Send** asks for confirmation. **Queue** and **Ctrl+Enter** still steer.
 

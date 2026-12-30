@@ -64,6 +64,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
       if (args[1].endsWith("/wait")) return h.waitIdle ? h.waitIdle() : {ok:true}
       if (args[1].endsWith("/model") && h.updateModel) return h.updateModel()
       if (args[1].endsWith("/side")) return {ok:h.ok,json:{data:{id:"ses_side"}}}
+      if (args[1].endsWith("/background") && h.background) return h.background()
       return { ok: h.ok, status: h.ok ? 204 : 409, json: { data: [{name:"review"}] } }
     } },
     Menu: { OpenAsync: async spec => { h.menu = spec; return h.choices?.shift() ?? h.choice } },
@@ -137,8 +138,44 @@ for (const bottom of [true,false]) test(`busy child stays on the tracked job for
     h.field().editor.SetText(`nudge ${i}`)
     press()
     await h.done
-    assert.equal(h.calls.length,i+1)
-    assert.deepEqual(h.calls[i],["POST","/api/session/ses_a/prompt",{text:`nudge ${i}`,delivery:"steer"},{server:"remote"}])
+    assert.deepEqual(h.calls.splice(0),[
+      ["POST","/api/session/ses_a/prompt",{text:`nudge ${i}`,delivery:"steer"},{server:"remote"}],
+      ...(i===0 ? [["POST","/api/session/ses_a/background",undefined,{server:"remote",timeout:5}]] : []),
+    ])
+  }
+})
+
+test("Shift+Enter skips backgrounding on idle, compact and failed child sends", async () => {
+  const h = setup()
+  const {editor} = h.field()
+  h.session.busy = false
+  editor.SetText("idle")
+  editor.press("Shift+Enter")
+  await h.done
+  h.session.busy = true
+  editor.SetText("/compact")
+  editor.press("Shift+Enter")
+  await h.done
+  h.ok = false
+  editor.SetText("retry")
+  editor.press("Shift+Enter")
+  await h.done
+  assert.equal(editor.Text(),"retry")
+  assert.deepEqual(h.calls.map(x=>x[1].split("/").pop()),["prompt","compact","prompt"])
+})
+
+test("background failures never repeat a delivered steer or restore its draft", async () => {
+  for (const background of [async()=>({ok:false,status:404}),async()=>{throw Error("offline")}]) {
+    const h = setup()
+    h.background = background
+    const {editor} = h.field()
+    editor.SetText("/review local")
+    editor.press("Shift+Enter")
+    await h.done
+    assert.deepEqual(h.calls.map(x=>x[1].split("/").pop()),["command","background"])
+    assert.equal(editor.Text(),"")
+    assert.equal(h.toasts.at(-1).title,"Sent to general")
+    assert.match(h.toasts.at(-1).description,/already queued/)
   }
 })
 

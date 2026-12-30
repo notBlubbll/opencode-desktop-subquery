@@ -718,6 +718,7 @@ export default plugin.defineWindow((ctx) => {
         if (draft.files.length) body = { ...body, files: draft.files.map(({ uri, name }) => ({ uri, name })) }
         if (mode === "force" && !fromShortcut && !confirmForce(key, text)) return
         const nextModel = path === "compact" ? undefined : draft.nextModel
+        const backgroundTools = parentId && fromShortcut && path !== "compact" && sessions.Routed()?.busy
         const before = modelName(sessions.Routed()!)
         run(async () => {
           if (!active()) return
@@ -743,6 +744,20 @@ export default plugin.defineWindow((ctx) => {
           draft.files = []
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
+          // Delivery already succeeded. Never retry it or restore the draft if
+          // the server can't move blocking tools into the background.
+          if (backgroundTools) {
+            let ok = false
+            try {
+              const result = await server.RequestAsync("POST", `/api/session/${id}/background`,
+                undefined, { server: serverId, timeout: 5 })
+              ok = result.ok
+            } catch { /* The steer still stands on transport failure. */ }
+            if (!ok) {
+              popup(`Sent to ${name}`, "default", "Couldn’t confirm backgrounding. Your message is already queued.", 10)
+              return
+            }
+          }
           popup(`Sent to ${name}`, "success", undefined, 10)
         })
       }
