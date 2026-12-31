@@ -34,7 +34,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   const services = {
     App: {Platform:options.platform},
     Process: {Spawn(spec) {
-      const watcher = { spec, Kill:()=>watcher.killed=true, Output:{Connect:fn=>watcher.output=fn},
+      const watcher = { spec, writes:[], Write:text=>watcher.writes.push(text), Kill:()=>watcher.killed=true, Output:{Connect:fn=>watcher.output=fn},
         Exited:{Connect:fn=>watcher.exit=fn} }
       h.watcher = watcher
       return watcher
@@ -673,6 +673,23 @@ test("Windows follows both session edges through zoom, sidebar resize and panel 
   assert.equal(h.render().style.pl,h.width*8/1608)
   h.watcher.exit()
   assert.equal(h.render().style.pl,248)
+})
+
+test("Windows only signals the helper when window or side dimensions change", () => {
+  const h = setup({platform:"windows"})
+  assert.equal(h.watcher.spec.keepStdin,true)
+  h.render()
+  h.watcher.output("stdout","1200 230 8")
+  h.field().editor.SetText("typing")
+  h.session.busy = false
+  h.render()
+  assert.deepEqual(h.watcher.writes,[])
+  h.right = 300
+  h.render()
+  h.render()
+  h.width = 1240
+  h.render()
+  assert.deepEqual(h.watcher.writes,["layout\n","layout\n"])
 })
 
 test("Windows releases the watcher and ignores late bounds when changing tabs", () => {

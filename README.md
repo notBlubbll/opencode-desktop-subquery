@@ -91,7 +91,7 @@ Run **Subquery: Toggle bottom toolbar** from the command palette to switch to th
 
 OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/src/shell/view/composer/dock.rs#L664-L681). The bottom toolbar follows [Desktop's composer layout](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/crates/session-view/src/composer/view.rs#L315-L405) using the plugin API's native multiline field. Desktop's full composer, including its attachment tray and inline mentions, cannot be mounted by a plugin.
 
-On Windows, Subquery follows both edges of the session box as you resize the sidebar, toggle panels or change zoom. While a subagent tab is open, a local PowerShell helper uses Windows UI Automation to locate its session panel and report changes in the window and panel dimensions. It stops when you leave the tab.
+On Windows, Subquery follows both edges of the session box. While a subagent tab is open, a local PowerShell helper waits for Desktop layout notifications, Windows resize and drag events, and accessibility events from the app’s window. It measures the panel when the layout changes and checks again after animations settle. It stops when you leave the tab.
 
 On other platforms or when measurement is unavailable, Subquery uses the live side panel width and a fallback left inset. Search Settings for **Subquery: Left sidebar width** to adjust it, or set it to zero when hidden. The default is 240 logical points; `options.sidebarWidth` sets the initial fallback. On regular tabs the optional bar sits inside the composer area.
 

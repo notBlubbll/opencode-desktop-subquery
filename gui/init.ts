@@ -12,6 +12,57 @@ const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
 const panelWatcher = `
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+public static class PanelEvents {
+  static readonly AutoResetEvent changed = new AutoResetEvent(false);
+  delegate void Callback(IntPtr hook, uint kind, IntPtr window, int obj, int child, uint thread, uint time);
+  static readonly Callback callback = OnEvent;
+  static IntPtr target;
+  [DllImport("user32.dll")]
+  static extern IntPtr SetWinEventHook(uint first, uint last, IntPtr module, Callback cb, uint process, uint thread, uint flags);
+  static void OnEvent(IntPtr hook, uint kind, IntPtr window, int obj, int child, uint thread, uint time) {
+    if (window == target && (kind != 0x800B || obj == 0)) changed.Set();
+  }
+  public static void Start(AutomationElement win) {
+    target = new IntPtr(win.Current.NativeWindowHandle);
+    uint pid = (uint)win.Current.ProcessId;
+    // Rune emits structure changes for sidebar toggles but no rectangle events.
+    // Cache the source id with notifications so streaming content changes
+    // can be discarded without querying Desktop from the event thread.
+    var cache = new CacheRequest();
+    cache.Add(AutomationElement.AutomationIdProperty);
+    using (cache.Activate()) {
+      Automation.AddStructureChangedEventHandler(win, TreeScope.Subtree, (s,e) => {
+        var source = s as AutomationElement;
+        if (source == null) return;
+        switch (source.Cached.AutomationId) {
+          case "window-column": case "main-content": case "window":
+          case "sidebar": case "side-region": case "panel": changed.Set(); break;
+        }
+      });
+    }
+    var events = new Thread(() => {
+      // Only this Desktop process: capture end, move/resize end and window location.
+      foreach (uint kind in new uint[] {9, 11, 0x800B})
+        SetWinEventHook(kind, kind, IntPtr.Zero, callback, pid, 0, 0);
+      System.Windows.Forms.Application.Run();
+    });
+    events.IsBackground = true;
+    events.Start();
+    var input = new Thread(() => {
+      while (Console.ReadLine() != null) changed.Set();
+    });
+    input.IsBackground = true;
+    input.Start();
+  }
+  public static bool Wait(int ms) { return changed.WaitOne(ms); }
+  public static void Coalesce() { Thread.Sleep(40); changed.Reset(); }
+}
+'@
 $element = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 function byId($id) {
@@ -22,7 +73,10 @@ $bodyId = byId 'panel-body'
 $scrollId = byId ('scroll-' + $env:SUBQUERY_SESSION)
 $panel = $null
 $last = ''
-while ($true) {
+$started = $false
+$retry = 0
+$settle = -1
+do {
   try {
     if (!$panel) {
       foreach ($app in (Get-Process -Name opencode-desktop)) {
@@ -41,16 +95,28 @@ while ($true) {
       }
     }
     if ($panel) {
+      if (!$started) {
+        [PanelEvents]::Start($frame)
+        $started = $true
+      }
       $outer = $frame.Current.BoundingRectangle
       $inner = $panel.Current.BoundingRectangle
       if ($outer.Width -gt 0 -and $inner.Width -gt 0) {
         $line = '{0} {1} {2}' -f $outer.Width, ($inner.Left - $outer.Left), ($outer.Right - $inner.Right)
         if ($line -ne $last) { [Console]::WriteLine($line); $last = $line }
-      } else { $panel = $null }
+      }
+      $retry = 0
     }
   } catch { $panel = $null }
-  if ($panel) { Start-Sleep -Milliseconds 125 } else { Start-Sleep -Milliseconds 1000 }
-}
+  # A tab can mount after routing. Bound discovery retries and block indefinitely
+  # between events. Take a final sample after Desktop's animated transitions.
+  if (!$panel -and ++$retry -le 6) { [void][PanelEvents]::Wait(350); continue }
+  if (!$started) { break }
+  if ([PanelEvents]::Wait($settle)) {
+    [PanelEvents]::Coalesce()
+    $settle = 650
+  } else { $settle = -1 }
+} while ($true)
 `
 // Desktop 2.6.7: session-view/src/composer/view.rs and opencode-ui/src/style.rs.
 // The standard editor has 16/12/8/16 insets (top/right/bottom/left), one
@@ -167,9 +233,11 @@ export default plugin.defineWindow((ctx) => {
   const changed = ctx.CreateSignal()
   let measured: { id: string; width: number; left: number; right: number } | undefined
   let stopWatcher: (() => void) | undefined
+  let notifyLayout: ((width: number, side: number) => void) | undefined
   function watchPanel() {
     stopWatcher?.()
     stopWatcher = undefined
+    notifyLayout = undefined
     measured = undefined
     const tab = sessions.Routed()
     if (!tab?.parentId || ctx.GetService("App")?.Platform !== "windows") return
@@ -177,10 +245,18 @@ export default plugin.defineWindow((ctx) => {
     try {
       const watcher = ctx.GetService("Process").Spawn({
         program: "powershell.exe", args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", panelWatcher],
-        env: { SUBQUERY_SESSION: id },
+        env: { SUBQUERY_SESSION: id }, keepStdin: true,
       })
       const stop = () => watcher.Kill()
       stopWatcher = stop
+      let previous = ""
+      notifyLayout = (width, side) => {
+        const next = `${width}:${side}`
+        if (previous && previous !== next) task.spawn(() => {
+          if (stopWatcher === stop) watcher.Write("layout\n")
+        })
+        previous = next
+      }
       watcher.Output.Connect((stream, line) => {
         if (stream !== "stdout" || stopWatcher !== stop) return
         const [width, left, right] = line.trim().split(/\s+/).map(Number)
@@ -191,6 +267,7 @@ export default plugin.defineWindow((ctx) => {
       watcher.Exited.Connect(() => {
         if (stopWatcher !== stop) return
         stopWatcher = undefined
+        notifyLayout = undefined
         measured = undefined
         changed.Fire()
       })
@@ -493,6 +570,7 @@ export default plugin.defineWindow((ctx) => {
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
       const side = desktop && layout.RegionOpen(id) ? layout.SideWidth() : 0
+      if (childSlot && width) notifyLayout?.(width, side)
       // Ratios account for both Windows display scaling and Desktop zoom.
       const bounds = childSlot && width && measured?.id === id ? measured : undefined
       const right = bounds ? width! * bounds.right / bounds.width :
