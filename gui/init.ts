@@ -633,10 +633,11 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
-      async function post(path: string, body: object, continuing = false) {
+      async function post(path: string, body: object, continuing = false, accepted?: (id: string) => void) {
         // Once a send has started, keep every step on the original tab's target.
         if (!continuing && !active()) return false
-        const result = await server.RequestAsync("POST", `/api/session/${id}/${path}`, body, { server: serverId })
+        const result = await server.RequestAsync<{data?: {id?: string}}>("POST", `/api/session/${id}/${path}`, body, { server: serverId })
+        if (result.ok && result.json?.data?.id) accepted?.(result.json.data.id)
         if (!result.ok) popup(`Could not update ${name}`, "error", result.status
           ? `HTTP ${result.status}. Your draft was kept.`
           : "Check the session before retrying. Your draft was kept.")
@@ -835,12 +836,80 @@ export default plugin.defineWindow((ctx) => {
         })
       }
 
+      // Backgrounding tools cannot break a provider retry. Only interrupt on
+      // explicit approval, while the same steer is still in this child's inbox.
+      async function recoverPending(expected?: string) {
+        const options = { server: serverId, timeout: 5 }
+        const base = `/api/session/${id}`
+        function ready() {
+          const tab = sessions.Routed()
+          return active() && tab?.busy && tab.status !== "waiting-permission" && tab.status !== "waiting-question"
+        }
+        async function currentRetry() {
+          const latest = await server.RequestAsync<{data: {id: string; retry?: object; time: {completed?: number}}[]}>(
+            "GET", `${base}/message?type=assistant&limit=1&order=desc`, undefined, options)
+          const assistant = latest.json?.data?.[0]
+          return latest.ok && assistant?.retry && assistant.time.completed == null ? assistant.id : undefined
+        }
+        async function pending(target?: string) {
+          const result = await server.RequestAsync<{data: {id:string; type:string; delivery:string; sessionID:string}[]}>(
+            "GET", `${base}/inbox`, undefined, options)
+          if (!result.ok || !Array.isArray(result.json?.data)) throw Error("Inbox unavailable")
+          return result.json.data.find(item => item.sessionID === id && item.type === "user" &&
+            item.delivery === "steer" && (!target || target === item.id))?.id
+        }
+        let stopping = false
+        try {
+          if (!ready()) return false
+          const retryId = expected ? await currentRetry() : undefined
+          if (expected && !retryId) return false
+          const target = await pending(expected)
+          if (!target || !ready()) {
+            if (!expected) popup("No pending steer to restart")
+            return false
+          }
+          const confirmed = await dialog.ConfirmAsync({
+            title: retryId ? "Stop the model retry?" : "Restart with pending input?",
+            body: `Your message is pending. Restarting ${name} stops the current run and can report “Subagent cancelled” to the parent, which may start duplicate work. OpenCode will resume with pending input on the current model. Cancel to leave it queued.`,
+            confirmLabel: "Interrupt and resume", destructive: true,
+          })
+          if (!confirmed || !ready()) return true
+          if (retryId && await currentRetry() !== retryId) {
+            popup("Retry changed. Left the run alone.")
+            return true
+          }
+          if (!await pending(target) || !ready()) {
+            popup("Pending input changed. Left the run alone.")
+            return true
+          }
+          stopping = true
+          const result = await server.RequestAsync<{interrupted:boolean}>(
+            "POST", `${base}/interrupt?resume=true`, undefined, options)
+          if (!result.ok) throw Error("Restart failed")
+          if (result.json?.interrupted) popup("Restart requested with pending input", "success")
+          else popup("No active run was interrupted", "default", "Check the pending message before retrying.")
+          return true
+        } catch {
+          if (stopping || !expected) popup(stopping ? "Could not confirm restart" : "Could not check pending input",
+            "error", "Check the session before retrying. No message was resent.")
+          return stopping || !expected
+        }
+      }
+
+      function recoverEmptyDraft() {
+        if (!parentId || !sessions.Routed()?.busy || message.Text().trim() || draft.files.length) return false
+        run(async () => { await recoverPending() })
+        return true
+      }
+
       draft.forceShortcut = () => {
+        if (recoverEmptyDraft()) return
         const force = !parentId && sessions.Routed()?.busy && !/^\/model(?:\s|$)/.test(message.Text())
         send(force ? "force" : "steer", true)
       }
 
       function forceAction() {
+        if (recoverEmptyDraft()) return
         if (parentId) send("steer", true)
         else send("force")
       }
@@ -930,7 +999,8 @@ export default plugin.defineWindow((ctx) => {
             }
           }
           if (nextModel && nextModel !== before && !await applyModel(nextModel, before, true)) return
-          if (!await post(path, body, true)) return
+          let acceptedId: string | undefined
+          if (!await post(path, body, true, value => { acceptedId = value })) return
           draft.files = []
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
@@ -943,6 +1013,7 @@ export default plugin.defineWindow((ctx) => {
                 undefined, { server: serverId, timeout: 5 })
               ok = result.ok
             } catch { /* The steer still stands on transport failure. */ }
+            if (path === "prompt" && acceptedId && await recoverPending(acceptedId)) return
             if (!ok) {
               popup(`Sent to ${name}`, "default", "Couldn’t confirm backgrounding. Your message is already queued.", 10)
               return
@@ -975,8 +1046,8 @@ export default plugin.defineWindow((ctx) => {
           h: 28, align: "center", gap: 4, shrink: false }, [
           ...(showQueue ? [
             ui.button({ key: "force", text: confirmButton ? "Force?" : "Force", size: "small",
-              variant: confirmButton ? "danger" : "outline", disabled,
-              help: confirmButton ? confirmHelp : parentId ? backgroundHelp : forceHelp,
+              variant: confirmButton ? "danger" : "outline", disabled: parentId ? locked : disabled,
+              help: confirmButton ? confirmHelp : parentId ? disabled ? "Review restart with pending input" : backgroundHelp : forceHelp,
               onPress: view.Handler(forceAction) }),
             ui.button({ key: "queue", text: "Queue", size: "small",
               variant: "outline", disabled, help: steerHelp,

@@ -20,7 +20,9 @@ Open the subagent’s tab and type in the field below its status line. If the ta
 
 While a subagent is running, **Queue**, **↑ Send** and **Ctrl+Enter** (**Cmd+Enter** on macOS) steer it before the next model call. **Enter** alone inserts a newline.
 
-Click **Force** to the left of **Queue** or press **Shift+Enter** to steer the subagent and move eligible blocking tools into the background. The parent’s tracked job stays active. Backgrounded tools can still edit files, and an active model response continues until it finishes. If backgrounding fails, the message is still queued. Idle subagents receive a normal send.
+Click **Force** to the left of **Queue** or press **Shift+Enter** to steer the subagent and move eligible blocking tools into the background. This keeps the parent’s tracked job active. Backgrounded tools can still edit files. If backgrounding fails, the message is still queued. Idle subagents receive a normal send.
+
+**Stuck on “retrying” with a Pending message?** Click **Force** with the draft empty. Subquery checks for pending steering input and offers **Interrupt and resume**. It also offers this when a new Force message is pending behind a detected model retry. The restart uses the existing input without resending it. OpenCode can report the interrupted job as cancelled to the parent, which may launch duplicate work. Choose **Cancel** to keep waiting without interrupting.
 
 **In regular sessions**, Force interrupts the current run. While busy, **Shift+Enter** interrupts immediately and **↑ Send** asks for confirmation. **Queue** and **Ctrl+Enter** still steer.
 

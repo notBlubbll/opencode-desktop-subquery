@@ -58,6 +58,10 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
         {providerID:"second",id:"org/next",variants:[{id:"max"}]},
       ]}}
       h.calls.push(args)
+      if (args[1].endsWith("/prompt") && h.accepted) return {ok:true,json:{data:h.accepted}}
+      if (args[1].includes("/message?type=assistant")) return {ok:true,json:{data:h.latest ? [h.latest] : []}}
+      if (args[1].endsWith("/inbox")) return {ok:true,json:{data:h.inbox}}
+      if (args[1].endsWith("/interrupt?resume=true")) return {ok:true,json:{interrupted:true}}
       if (args[1].startsWith("/api/fs/find?")) return {ok:h.ok,json:{data:h.results}}
       if (args[1] === "/api/agent") return {ok:true,json:{data:[
         {id:"build",name:"Build",mode:"primary"},
@@ -332,6 +336,58 @@ test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends norm
   await h.done
   assert.deepEqual(h.calls.slice(4).map(x=>x[1]),["/api/session/ses_a/model","/api/session/ses_a/prompt"])
   assert.deepEqual(h.calls.at(-1)[2],{text:"idle",delivery:"steer"})
+})
+
+function retryingChild() {
+  const h = setup({},[],undefined,new Map())
+  h.accepted = {id:"msg_a",type:"user",sessionID:"ses_a",delivery:"steer"}
+  h.inbox = [h.accepted]
+  h.latest = {id:"msg_retry",time:{created:10},retry:{attempt:2,error:"ECONNRESET"}}
+  return h
+}
+
+test("Force during a retry confirms before resuming the original pending steer once", async () => {
+  const h = retryingChild()
+  h.approve = () => {
+    assert.match(h.confirm.body,/Subagent cancelled/)
+    assert.ok(!h.calls.some(x=>x[1].includes("interrupt")))
+    return true
+  }
+  h.field().editor.SetText("continue")
+  h.button("Force").onPress()
+  await h.done
+  assert.equal(h.field().editor.Text(),"")
+  assert.deepEqual(h.calls.filter(x=>x[0]==="POST").map(x=>x[1]),[
+    "/api/session/ses_a/prompt","/api/session/ses_a/background","/api/session/ses_a/interrupt?resume=true",
+  ])
+})
+
+test("empty Force can recover an existing pending steer without submitting another message", async () => {
+  const h = retryingChild()
+  h.approve = () => true
+  assert.equal(h.button("Force").disabled,false)
+  h.button("Force").onPress()
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[1].split("/").pop()),["inbox","inbox","interrupt?resume=true"])
+})
+
+test("Force leaves cancelled, stale or already delivered retry requests alone", async () => {
+  for (const change of ["cancel","delivered","completed","changed tab","other message","not retrying"]) {
+    const h = retryingChild()
+    if (change==="other message") h.inbox = [{...h.accepted,id:"msg_other"}]
+    if (change==="not retrying") delete h.latest.retry
+    h.approve = () => {
+      if (change==="delivered") h.inbox=[]
+      if (change==="completed") h.latest.time.completed=50
+      if (change==="changed tab") h.session.id="ses_b"
+      return change!=="cancel"
+    }
+    h.field().editor.SetText("continue")
+    h.field().editor.press("Shift+Enter")
+    await h.done
+    assert.deepEqual(h.calls.filter(x=>x[0]==="POST").map(x=>x[1].split("/").pop()),["prompt","background"])
+    assert.equal(!!h.confirm, !["other message","not retrying"].includes(change))
+  }
 })
 
 test("bottom toolbar Force sits left of Queue, restores regular confirmation and backgrounds child tools", async () => {
