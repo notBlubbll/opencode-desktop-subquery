@@ -218,6 +218,11 @@ export default plugin.defineWindow((ctx) => {
   const initialWidth = typeof configured === "number" && configured >= 0 && configured <= 640
     ? configured : DEFAULT_SIDEBAR
   const sidebar = ctx.GetService("Store").Value("sidebar-width", initialWidth)
+  const emptyInsets = { width: 0, side: 0, left: 0, right: 0 }
+  const insetStore = ctx.GetService("Store").Value("panel-insets", emptyInsets)
+  // Keep this window's measurements independent of other open windows. The
+  // persisted copy seeds the first frame after a restart or plugin reload.
+  let lastInsets = ctx.GetService("App")?.Platform === "windows" ? insetStore.Get() : emptyInsets
   const bottomToolbar = ctx.GetService("Store").Value("bottom-toolbar", true)
   const popover = ctx.GetService("Popover")
   const filter = ctx.CreateEditor()
@@ -231,7 +236,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   const changed = ctx.CreateSignal()
-  let measured: { id: string; width: number; left: number; right: number } | undefined
+  let measured: { id: string; width: number; left: number; right: number; fresh: boolean } | undefined
   let stopWatcher: (() => void) | undefined
   let notifyLayout: ((width: number, side: number) => void) | undefined
   function watchPanel() {
@@ -261,7 +266,7 @@ export default plugin.defineWindow((ctx) => {
         if (stream !== "stdout" || stopWatcher !== stop) return
         const [width, left, right] = line.trim().split(/\s+/).map(Number)
         if (!(left >= 0 && right >= 0 && width > left + right && Number.isFinite(width))) return
-        measured = { id, width, left, right }
+        measured = { id, width, left, right, fresh: true }
         changed.Fire()
       })
       watcher.Exited.Connect(() => {
@@ -515,7 +520,11 @@ export default plugin.defineWindow((ctx) => {
     render: view => ui.slider({
       key: "sidebar-width", value: sidebar.Get(), min: 0, max: 640, step: 1, w: 200,
       showValue: true, onChange: view.Handler(event => {
-        if (event.numberValue !== undefined) sidebar.Set(event.numberValue)
+        if (event.numberValue !== undefined) {
+          sidebar.Set(event.numberValue)
+          lastInsets = emptyInsets
+          insetStore.Set(emptyInsets)
+        }
       }),
     }),
   })
@@ -573,10 +582,26 @@ export default plugin.defineWindow((ctx) => {
       if (childSlot && width) notifyLayout?.(width, side)
       // Ratios account for both Windows display scaling and Desktop zoom.
       const bounds = childSlot && width && measured?.id === id ? measured : undefined
+      // The left session list is shared; the right pane can differ by tab.
+      // Save logical points once per new measurement, never on a chat redraw.
+      const cached = desktop && lastInsets.width > 0 ? lastInsets : undefined
+      const sameLayout = cached && cached.width === width && cached.side === side
       const right = bounds ? width! * bounds.right / bounds.width :
+        sameLayout ? cached.right :
         desktop ? ROW_INSET + (side > 0 ? side + ROW_GAP : 0) : 0
       const left = bounds ? width! * bounds.left / bounds.width :
-        desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
+        sameLayout ? cached.left :
+        desktop ? Math.min(cached?.left ?? ROW_INSET + sidebar.Get(), Math.max(ROW_INSET, width - right - 240)) : 0
+      if (bounds?.fresh && desktop) {
+        bounds.fresh = false
+        if (!sameLayout || cached.left !== left || cached.right !== right) {
+          const snapshot = { width, side, left, right }
+          lastInsets = snapshot
+          task.spawn(() => {
+            if (lastInsets === snapshot) insetStore.Set(snapshot)
+          })
+        }
+      }
       const available = (width ?? 800) - left - right
       const compact = available < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()

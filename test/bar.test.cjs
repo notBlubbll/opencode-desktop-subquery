@@ -672,7 +672,40 @@ test("Windows follows both session edges through zoom, sidebar resize and panel 
   h.watcher.output("stdout","0 0 0")
   assert.equal(h.render().style.pl,h.width*8/1608)
   h.watcher.exit()
-  assert.equal(h.render().style.pl,248)
+  assert.equal(h.render().style.pl,h.width*8/1608)
+})
+
+test("Windows reopens at the measured insets before the helper responds, even after restart", () => {
+  const settings = new Map()
+  const options = {platform:"windows", sidebarWidth:329}
+  const h = setup(options,[],undefined,settings)
+  const edges = h => {
+    const {pl,pr} = h.render().style
+    return [pl,pr]
+  }
+  h.right = 300
+  assert.deepEqual(edges(h),[337,316])
+  h.watcher.output("stdout","1500 250 396")
+  const measured = [200,316.8]
+  assert.deepEqual(edges(h),measured)
+  h.session.parentId = undefined
+  h.routeChanged()
+  h.session.parentId = "ses_main"
+  h.routeChanged()
+  assert.deepEqual(edges(h),measured)
+  const reopened = setup(options,[],undefined,settings)
+  reopened.right = 300
+  assert.deepEqual(edges(reopened),measured)
+  reopened.right = 0
+  assert.deepEqual(edges(reopened),[200,8])
+  reopened.width = 1000
+  assert.deepEqual(edges(reopened),[200,8])
+  reopened.width = 600
+  assert.deepEqual(edges(reopened),[0,0])
+  reopened.width = 1000
+  reopened.watcher.output("stdout","1000 185 8")
+  assert.deepEqual(edges(reopened),[185,8])
+  assert.deepEqual(edges(setup(options,[],undefined,settings)),[185,8])
 })
 
 test("Windows only signals the helper when window or side dimensions change", () => {

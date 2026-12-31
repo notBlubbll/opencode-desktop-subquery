@@ -93,7 +93,9 @@ OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/o
 
 On Windows, Subquery follows both edges of the session box. While a subagent tab is open, a local PowerShell helper waits for Desktop layout notifications, Windows resize and drag events, and accessibility events from the app’s window. It measures the panel when the layout changes and checks again after animations settle. It stops when you leave the tab.
 
-On other platforms or when measurement is unavailable, Subquery uses the live side panel width and a fallback left inset. Search Settings for **Subquery: Left sidebar width** to adjust it, or set it to zero when hidden. The default is 240 logical points; `options.sidebarWidth` sets the initial fallback. On regular tabs the optional bar sits inside the composer area.
+Subquery remembers the last measured spacing across tab changes and restarts. It uses that spacing immediately while Windows checks the current layout. If the right panel changed, Subquery uses its current width.
+
+On other platforms or before the first measurement, Subquery uses the live side panel width and a fallback left inset. Search Settings for **Subquery: Left sidebar width** to adjust it, or set it to zero when hidden. Changing this setting clears the saved measurement. The default is 240 logical points; `options.sidebarWidth` sets the initial fallback. On regular tabs the optional bar sits inside the composer area.
 
 ## Drafts
 
