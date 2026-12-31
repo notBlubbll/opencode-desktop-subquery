@@ -281,7 +281,7 @@ export default plugin.defineWindow((ctx) => {
   const drafts = new Map<string, Draft>()
   const system = ctx.GetService("System")
   // Only one button can await confirmation in this window. Never restore it on reload.
-  let armed: { key: string; text: string; until: number; timer: number } | undefined
+  let armed: { key: string; text: string; until: number; timer: number; button: "force" | "send" } | undefined
 
   function disarm() {
     if (!armed) return
@@ -290,15 +290,15 @@ export default plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
-  function confirmForce(key: string, text: string) {
+  function confirmForce(key: string, text: string, button: "force" | "send") {
     const now = system.Now()
-    const confirmed = armed?.key === key && armed.text === text && now < armed.until
+    const confirmed = armed?.key === key && armed.button === button && armed.text === text && now < armed.until
     disarm()
     if (confirmed) return true
     const timer = setTimeout(() => {
       if (armed?.timer === timer) disarm()
     }, FORCE_CONFIRM_MS)
-    armed = { key, text, until: now + FORCE_CONFIRM_MS, timer }
+    armed = { key, text, button, until: now + FORCE_CONFIRM_MS, timer }
     changed.Fire()
     return false
   }
@@ -840,7 +840,12 @@ export default plugin.defineWindow((ctx) => {
         send(force ? "force" : "steer", true)
       }
 
-      function send(mode: "steer" | "force", fromShortcut = false) {
+      function forceAction() {
+        if (parentId) send("steer", true)
+        else send("force")
+      }
+
+      function send(mode: "steer" | "force", fromShortcut = false, button: "force" | "send" = "force") {
         const text = message.Text()
         if ((!text.trim() && !draft.files.length) || draft.pending || !active()) return
         // Interrupt settles the parent's tracked job as cancelled, even if we
@@ -901,7 +906,7 @@ export default plugin.defineWindow((ctx) => {
             ...(mode === "force" ? { resume: true } : {}) }
         }
         if (draft.files.length) body = { ...body, files: draft.files.map(({ uri, name }) => ({ uri, name })) }
-        if (mode === "force" && !fromShortcut && !confirmForce(key, text)) return
+        if (mode === "force" && !fromShortcut && !confirmForce(key, text, button)) return
         const nextModel = path === "compact" ? undefined : draft.nextModel
         const backgroundTools = parentId && fromShortcut && path !== "compact" && sessions.Routed()?.busy
         const before = modelName(sessions.Routed()!)
@@ -955,6 +960,7 @@ export default plugin.defineWindow((ctx) => {
         const showQueue = busy && !modelCommand && !side
         const forceSend = showQueue && !parentId
         const confirming = armed?.key === key && forceSend && !disabled
+        const confirmButton = confirming && armed?.button === "force"
         const trigger = { key: "subquery-commands", disabled: locked, onPress: view.Handler(pickCommand) }
         const commands = bottom
           ? ui.iconButton({ ...trigger, icon: "plus", variant: "ghost-muted", mr: 2, menuTrigger: true,
@@ -963,21 +969,28 @@ export default plugin.defineWindow((ctx) => {
         const sideHelp = /^\/(?:ask|btw)\s*$/.test(message.Text()) ? "Open side-thread history" : "Ask in a side thread"
         const confirmHelp = "Click again to interrupt and send. Esc cancels."
         const forceHelp = "Click twice within 3 seconds or press Shift+Enter to interrupt and send"
+        const backgroundHelp = "Steer and move eligible blocking tools to the background without interrupting"
         const steerHelp = "Steer before the next model call without interrupting"
         const actions = bottom ? ui.frame({ key: "delivery", direction: "row",
           h: 28, align: "center", gap: 4, shrink: false }, [
-          ...(showQueue ? [ui.button({ key: "queue", text: "Queue", size: "small",
-            variant: "outline", disabled, help: steerHelp,
-            onPress: view.Handler(() => send("steer")) })] : []),
-          confirming ? ui.button({ key: "send", w: 68, h: 28, text: "Force?", variant: "danger",
-            label: "Confirm force send", help: confirmHelp, onPress: view.Handler(() => send("force")) })
+          ...(showQueue ? [
+            ui.button({ key: "force", text: confirmButton ? "Force?" : "Force", size: "small",
+              variant: confirmButton ? "danger" : "outline", disabled,
+              help: confirmButton ? confirmHelp : parentId ? backgroundHelp : forceHelp,
+              onPress: view.Handler(forceAction) }),
+            ui.button({ key: "queue", text: "Queue", size: "small",
+              variant: "outline", disabled, help: steerHelp,
+              onPress: view.Handler(() => send("steer")) }),
+          ] : []),
+          confirming && !confirmButton ? ui.button({ key: "send", w: 68, h: 28, text: "Force?", variant: "danger",
+            label: "Confirm force send", help: confirmHelp, onPress: view.Handler(() => send("force", false, "send")) })
           // ui.button reserves a gap after a leading icon even without a label.
           : ui.frame({ key: "send", role: "button", focusable: !disabled, center: true, w: 28, h: 28,
             shrink: false, radius: 6, fill: "surface-inverse", shadow: "raised",
             hover: disabled ? undefined : "text-strong", opacity: disabled ? 0.4 : 1,
             label: forceSend ? "Force send" : side ? sideHelp : "Send", disabled,
             help: forceSend ? forceHelp : showQueue ? steerHelp : modelCommand ? "Select model for the next send" : side ? sideHelp : "Send",
-            onPress: view.Handler(() => send(forceSend ? "force" : "steer")) }, [
+            onPress: view.Handler(() => send(forceSend ? "force" : "steer", false, "send")) }, [
               ui.icon("arrow-up", { size: 16, color: "bg-base" }),
             ]),
         ]) : ui.frame({ key: "delivery", direction: "col", w: 84, minW: 84, gap: 4 }, [

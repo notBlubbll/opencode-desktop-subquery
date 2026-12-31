@@ -134,20 +134,22 @@ function regular(...args) {
 
 for (const bottom of [true,false]) test(`busy child stays on the tracked job for every send control (bottom=${bottom})`, async () => {
   const h = setup({},[],undefined,new Map([["bottom-toolbar",bottom]]))
-  assert.equal(h.button("Force"),undefined)
+  assert.equal(!!h.button("Force"),bottom)
   const controls = [
     () => h.field().editor.press("Shift+Enter"),
     () => h.field().onSubmit(),
     () => h.button(bottom ? "Queue" : "Steer").onPress(),
   ]
-  if (bottom) controls.push(() => h.toolbar().at(-1).at(-1).style.onPress())
+  if (bottom) controls.push(
+    () => h.button("Force").onPress(),
+    () => h.toolbar().at(-1).at(-1).style.onPress())
   for (const [i,press] of controls.entries()) {
     h.field().editor.SetText(`nudge ${i}`)
     press()
     await h.done
     assert.deepEqual(h.calls.splice(0),[
       ["POST","/api/session/ses_a/prompt",{text:`nudge ${i}`,delivery:"steer"},{server:"remote"}],
-      ...(i===0 ? [["POST","/api/session/ses_a/background",undefined,{server:"remote",timeout:5}]] : []),
+      ...(i===0 || (bottom && i===3) ? [["POST","/api/session/ses_a/background",undefined,{server:"remote",timeout:5}]] : []),
     ])
   }
 })
@@ -231,7 +233,7 @@ test("bottom toolbar follows Desktop spacing and preserves the draft and staged 
   assert.equal(input[0].maxRows,8)
   assert.equal(input.style.clip,true)
   assert.equal(input.slice(1).filter(x=>x.style.pin && x.style.fill==="bg-base").length,4)
-  assert.deepEqual(toolbar.at(-1).map(x=>x.key ?? x.style.key),["queue","send"])
+  assert.deepEqual(toolbar.at(-1).map(x=>x.key ?? x.style.key),["force","queue","send"])
   assert.deepEqual([toolbar.style.h,toolbar.style.px,toolbar.style.gap],[44,8,2])
   assert.equal(toolbar[0].icon,"plus")
   assert.deepEqual([toolbar[0].variant,toolbar[0].mr],["ghost-muted",2])
@@ -330,6 +332,42 @@ test("default toolbar: Queue steers, arrow confirms Force, idle arrow sends norm
   await h.done
   assert.deepEqual(h.calls.slice(4).map(x=>x[1]),["/api/session/ses_a/model","/api/session/ses_a/prompt"])
   assert.deepEqual(h.calls.at(-1)[2],{text:"idle",delivery:"steer"})
+})
+
+test("bottom toolbar Force sits left of Queue, restores regular confirmation and backgrounds child tools", async () => {
+  const h = regular({},[],undefined,new Map())
+  assert.equal(h.bar()[0].style.key,"input")
+  assert.deepEqual(h.toolbar().at(-1).map(x=>x.key ?? x.style.key),["force","queue","send"])
+  assert.equal(h.button("Force").size,"small")
+  h.field().editor.SetText("change direction")
+  h.button("Force").onPress()
+  assert.equal(h.toolbar().at(-1).filter(x=>x.text==="Force?").length,1)
+  assert.equal(h.button("Force?").variant,"danger")
+  assert.deepEqual(h.calls,[])
+  h.button("Queue").onPress()
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[2]),[{text:"change direction",delivery:"steer"}])
+  h.field().editor.SetText("interrupt")
+  h.button("Force").onPress()
+  h.button("Force?").onPress()
+  await h.done
+  assert.deepEqual(h.calls.slice(1).map(x=>x[1]),[
+    "/api/session/ses_a/interrupt?resume=false","/api/experimental/session/ses_a/wait","/api/session/ses_a/prompt",
+  ])
+  assert.deepEqual(h.calls.at(-1)[2],{text:"interrupt",delivery:"steer",resume:true})
+  h.session.busy = false
+  h.sessionChanged(h.session)
+  assert.equal(h.button("Force"),undefined)
+  assert.equal(h.button("Queue"),undefined)
+  const child = setup({},[],undefined,new Map())
+  assert.deepEqual(child.toolbar().at(-1).map(x=>x.key ?? x.style.key),["force","queue","send"])
+  child.field().editor.SetText("nudge")
+  child.button("Force").onPress()
+  await child.done
+  assert.deepEqual(child.calls,[
+    ["POST","/api/session/ses_a/prompt",{text:"nudge",delivery:"steer"},{server:"remote"}],
+    ["POST","/api/session/ses_a/background",undefined,{server:"remote",timeout:5}],
+  ])
 })
 
 test("plus offers Desktop actions; commands keep arguments and accept file attachments", async () => {

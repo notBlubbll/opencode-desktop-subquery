@@ -20,9 +20,9 @@ Open the subagent’s tab and type in the field below its status line. If the ta
 
 While a subagent is running, **Queue**, **↑ Send** and **Ctrl+Enter** (**Cmd+Enter** on macOS) steer it before the next model call. **Enter** alone inserts a newline.
 
-**Shift+Enter** sends the steer first, then asks OpenCode to move eligible blocking tools into the background so the subagent can respond sooner. Those tools keep running and may still edit files. This preserves the parent’s tracked job and cannot interrupt an active model response. If backgrounding fails, the message is still queued. Idle subagents receive a normal send.
+Click **Force** to the left of **Queue** or press **Shift+Enter** to steer the subagent and move eligible blocking tools into the background. The parent’s tracked job stays active. Backgrounded tools can still edit files, and an active model response continues until it finishes. If backgrounding fails, the message is still queued. Idle subagents receive a normal send.
 
-**Force is available only in regular sessions** with Subquery enabled. While busy, **Shift+Enter** interrupts immediately and **↑ Send** asks for confirmation. **Queue** and **Ctrl+Enter** still steer.
+**In regular sessions**, Force interrupts the current run. While busy, **Shift+Enter** interrupts immediately and **↑ Send** asks for confirmation. **Queue** and **Ctrl+Enter** still steer.
 
 To confirm an interruption, click the red **Force?** button within three seconds. Press **Esc**, edit the draft, or switch tabs to cancel confirmation. Subquery waits up to 30 seconds for the run to stop. If it cannot confirm the stop, it keeps your draft and pending model. If delivery fails after the stop, the session may remain idle.
 
@@ -46,7 +46,7 @@ Choosing a different model or reasoning level gives you two buttons beside the p
 
 - **Cancel** discards the pending selection. Your draft, attachments and running task stay intact.
 - **Change model** updates the session for its next model call. You can use it with an empty draft. It sends no message and leaves the current run in progress.
-- **Send with the pending selection** by using the usual send controls. Subquery applies the change just before submitting your message or named command. Force interrupts first. `/compact` leaves the choice pending.
+- **Send with the pending selection** by using the usual send controls. Subquery applies the change just before submitting your message or named command. In regular sessions, Force interrupts first. `/compact` leaves the choice pending.
 
 Both buttons disappear when you apply the change, cancel it or pick the current settings again. If the model update fails, Subquery keeps your draft and stops the send. If the update succeeds but delivery fails, the session may already use the new model.
 
@@ -83,7 +83,7 @@ Click the agent name to switch the active session to another agent, such as `res
 
 ## Layout
 
-The default layout places the input below the subagent’s status line. The toolbar beneath it has the **+** menu, agent and model selectors, and **↑ Send**. **Queue** appears while the subagent is running.
+The default layout places the input below the subagent’s status line. The toolbar beneath it has the **+** menu, agent and model selectors, and **↑ Send**. While the subagent is running, the controls on the right are **Force**, **Queue**, and **↑ Send**, in that order.
 
 ![Completed subagent tab with the follow-up field and default toolbar below the Done status line](docs/subquery.png)
 
