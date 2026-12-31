@@ -32,6 +32,13 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
     }
   }
   const services = {
+    App: {Platform:options.platform},
+    Process: {Spawn(spec) {
+      const watcher = { spec, Kill:()=>watcher.killed=true, Output:{Connect:fn=>watcher.output=fn},
+        Exited:{Connect:fn=>watcher.exit=fn} }
+      h.watcher = watcher
+      return watcher
+    }},
     System: { Now: () => h.now },
     Layout: { OpenPanel: (...args) => h.panel = args, Narrow: () => h.width < 768, RegionOpen: () => h.right > 0, SideWidth: () => h.right },
     Store: { Value: (key,initial) => ({Get:()=>settings.get(key) ?? initial, Set:v=>settings.set(key,v)}) },
@@ -650,6 +657,39 @@ test("one bar per tab; reserve side panels and reclaim insets on narrow windows"
   h.toggle()
   assert.equal(h.render("window.bottom"),null)
   assert.equal(h.render("composer.before").style.maxW,720)
+})
+
+test("Windows follows both session edges through zoom, sidebar resize and panel changes", () => {
+  const h = setup({platform:"windows"})
+  h.width = 1528.39599609375
+  assert.equal(h.watcher.spec.env.SUBQUERY_SESSION,"ses_a")
+  for (const [width,left,right] of [[1608,194,9],[1608,389,9],[1608,354,624],[1608,8,8]]) {
+    h.watcher.output("stdout",`${width} ${left} ${right}\r\n`)
+    const bar = h.render().style
+    assert.ok(Math.abs(bar.pl*width/h.width-left)<0.001)
+    assert.ok(Math.abs(bar.pr*width/h.width-right)<0.001)
+  }
+  h.watcher.output("stdout","0 0 0")
+  assert.equal(h.render().style.pl,h.width*8/1608)
+  h.watcher.exit()
+  assert.equal(h.render().style.pl,248)
+})
+
+test("Windows releases the watcher and ignores late bounds when changing tabs", () => {
+  const h = setup({platform:"windows"})
+  const first = h.watcher
+  h.session.id = "ses_b"
+  h.routeChanged()
+  assert.equal(first.killed,true)
+  const second = h.watcher
+  second.output("stdout","1200 190 12")
+  first.output("stdout","1200 100 8")
+  first.exit()
+  assert.equal(h.render().style.pl,190)
+  h.session.parentId = undefined
+  h.routeChanged()
+  assert.equal(second.killed,true)
+  assert.equal(h.watcher,second)
 })
 
 test("native window-main, side-column and timeline-area rectangles align to subpixel precision", () => {

@@ -7,7 +7,7 @@ A native OpenCode Desktop plugin for messaging subagents, running session comman
 ## Install
 
 1. Clone this repo and copy the **`gui` folder** to `~/.config/opencode/plugins/subagent-bar` so `plugin.toml` and `init.ts` sit directly inside `subagent-bar`. Alternatively, add the absolute path of the cloned repository to `plugins` in your global `opencode.json`. Use one method only.
-2. With the local server selected, open **Settings → Extensions → Plugins** and enable **Subquery**. Approve `server-write` to allow session updates. Changes to the plugin files can require fresh approval.
+2. With the local server selected, open **Settings → Extensions → Plugins** and enable **Subquery**. The plugin requests `server-write` for session updates and `process` for automatic sizing on Windows. Changes to the plugin files can require fresh approval.
 3. Open a subagent tab. To also show the bar on ordinary session tabs, run **Subquery: Toggle bar in regular sessions** from the command palette. This affects the current window until toggled again or reloaded.
 
 Desktop loads the TypeScript directly. No build, external service, or API key is required. This targets the experimental GUI contract 1.22 and OpenCode 2.6.7. The plugin keeps the original `subagent-bar` ID for upgrades.
@@ -91,7 +91,9 @@ Run **Subquery: Toggle bottom toolbar** from the command palette to switch to th
 
 OpenCode 2.6.7 [skips its composer on child tabs](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/apps/desktop/src/shell/view/composer/dock.rs#L664-L681). The bottom toolbar follows [Desktop's composer layout](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/crates/session-view/src/composer/view.rs#L315-L405) using the plugin API's native multiline field. Desktop's full composer, including its attachment tray and inline mentions, cannot be mounted by a plugin.
 
-Subquery uses the [native row insets and gap](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/desktop/features/panels/src/width.rs#L253-L261) and the live side panel width. Desktop does not expose the left session list width to plugins. Search Settings for **Subquery: Left sidebar width** to match a resized sidebar, or set it to zero when hidden. The default is Desktop's 240 points; a plugin entry can provide `options.sidebarWidth` in logical points before the first adjustment. Narrow windows skip both insets. On regular tabs the optional bar sits inside the composer area.
+On Windows, Subquery follows both edges of the session box as you resize the sidebar, toggle panels or change zoom. While a subagent tab is open, a local PowerShell helper uses Windows UI Automation to locate its session panel and report changes in the window and panel dimensions. It stops when you leave the tab.
+
+On other platforms or when measurement is unavailable, Subquery uses the live side panel width and a fallback left inset. Search Settings for **Subquery: Left sidebar width** to adjust it, or set it to zero when hidden. The default is 240 logical points; `options.sidebarWidth` sets the initial fallback. On regular tabs the optional bar sits inside the composer area.
 
 ## Drafts
 

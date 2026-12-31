@@ -7,6 +7,51 @@ import ui from "@opencode/ui"
 const ROW_INSET = 8
 const ROW_GAP = 8
 const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
+// window.bottom spans the whole window. Rune exposes no session rectangle in
+// its plugin API. Read only the native panel bounds and emit changed pixels.
+const panelWatcher = `
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+$ErrorActionPreference = 'Stop'
+$element = [System.Windows.Automation.AutomationElement]
+$scope = [System.Windows.Automation.TreeScope]
+function byId($id) {
+  [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, $id)
+}
+$panelId = byId 'panel'
+$bodyId = byId 'panel-body'
+$scrollId = byId ('scroll-' + $env:SUBQUERY_SESSION)
+$panel = $null
+$last = ''
+while ($true) {
+  try {
+    if (!$panel) {
+      foreach ($app in (Get-Process -Name opencode-desktop)) {
+        $filter = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $app.Id)
+        foreach ($win in $element::RootElement.FindAll($scope::Children, $filter)) {
+          $candidate = $win.FindFirst($scope::Descendants, $panelId)
+          if (!$candidate) { continue }
+          $body = $candidate.FindFirst($scope::Children, $bodyId)
+          if ($body -and $body.FindFirst($scope::Children, $scrollId)) {
+            $panel = $candidate
+            $frame = $win
+            break
+          }
+        }
+        if ($panel) { break }
+      }
+    }
+    if ($panel) {
+      $outer = $frame.Current.BoundingRectangle
+      $inner = $panel.Current.BoundingRectangle
+      if ($outer.Width -gt 0 -and $inner.Width -gt 0) {
+        $line = '{0} {1} {2}' -f $outer.Width, ($inner.Left - $outer.Left), ($outer.Right - $inner.Right)
+        if ($line -ne $last) { [Console]::WriteLine($line); $last = $line }
+      } else { $panel = $null }
+    }
+  } catch { $panel = $null }
+  if ($panel) { Start-Sleep -Milliseconds 125 } else { Start-Sleep -Milliseconds 1000 }
+}
+`
 // Desktop 2.6.7: session-view/src/composer/view.rs and opencode-ui/src/style.rs.
 // The standard editor has 16/12/8/16 insets (top/right/bottom/left), one
 // 14 pt line on a 21 pt grid, and a 180 pt viewport above the 44 pt toolbar.
@@ -120,6 +165,37 @@ export default plugin.defineWindow((ctx) => {
   }
 
   const changed = ctx.CreateSignal()
+  let measured: { id: string; width: number; left: number; right: number } | undefined
+  let stopWatcher: (() => void) | undefined
+  function watchPanel() {
+    stopWatcher?.()
+    stopWatcher = undefined
+    measured = undefined
+    const tab = sessions.Routed()
+    if (!tab?.parentId || ctx.GetService("App")?.Platform !== "windows") return
+    const id = tab.id
+    try {
+      const watcher = ctx.GetService("Process").Spawn({
+        program: "powershell.exe", args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", panelWatcher],
+        env: { SUBQUERY_SESSION: id },
+      })
+      const stop = () => watcher.Kill()
+      stopWatcher = stop
+      watcher.Output.Connect((stream, line) => {
+        if (stream !== "stdout" || stopWatcher !== stop) return
+        const [width, left, right] = line.trim().split(/\s+/).map(Number)
+        if (!(left >= 0 && right >= 0 && width > left + right && Number.isFinite(width))) return
+        measured = { id, width, left, right }
+        changed.Fire()
+      })
+      watcher.Exited.Connect(() => {
+        if (stopWatcher !== stop) return
+        stopWatcher = undefined
+        measured = undefined
+        changed.Fire()
+      })
+    } catch { /* Manual insets remain available without process access. */ }
+  }
   const drafts = new Map<string, Draft>()
   const system = ctx.GetService("System")
   // Only one button can await confirmation in this window. Never restore it on reload.
@@ -230,6 +306,7 @@ export default plugin.defineWindow((ctx) => {
     })
   }
   sessions.RoutedChanged.Connect(() => {
+    watchPanel()
     disarm()
     if (picker) { picker = undefined; popover.Close() }
     loadLevels()
@@ -244,6 +321,7 @@ export default plugin.defineWindow((ctx) => {
     }
   })
   loadLevels()
+  watchPanel()
 
   ctx.AddPopover({
     id: "models", title: "Select model", width: MENU_W,
@@ -356,7 +434,7 @@ export default plugin.defineWindow((ctx) => {
   ctx.AddSetting({
     id: "sidebar-width",
     title: "Subquery: Left sidebar width",
-    description: "Space beside the subagent input in desktop layouts. Set to 0 for a hidden sidebar.",
+    description: "Fallback when automatic session sizing is unavailable. Set to 0 for a hidden sidebar.",
     render: view => ui.slider({
       key: "sidebar-width", value: sidebar.Get(), min: 0, max: 640, step: 1, w: 200,
       showValue: true, onChange: view.Handler(event => {
@@ -415,8 +493,12 @@ export default plugin.defineWindow((ctx) => {
       const width = "width" in props ? props.width : undefined
       const desktop = childSlot && !!width && !layout.Narrow()
       const side = desktop && layout.RegionOpen(id) ? layout.SideWidth() : 0
-      const right = desktop ? ROW_INSET + (side > 0 ? side + ROW_GAP : 0) : 0
-      const left = desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
+      // Ratios account for both Windows display scaling and Desktop zoom.
+      const bounds = childSlot && width && measured?.id === id ? measured : undefined
+      const right = bounds ? width! * bounds.right / bounds.width :
+        desktop ? ROW_INSET + (side > 0 ? side + ROW_GAP : 0) : 0
+      const left = bounds ? width! * bounds.left / bounds.width :
+        desktop ? ROW_INSET + Math.min(sidebar.Get(), Math.max(0, width - right - ROW_INSET - 240)) : 0
       const available = (width ?? 800) - left - right
       const compact = available < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
