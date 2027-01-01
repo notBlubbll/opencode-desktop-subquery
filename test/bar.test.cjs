@@ -52,7 +52,9 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
       SelectAsync: async spec => { h.select = spec; return h.selected },
       ConfirmAsync: async spec => { h.confirm = spec; return h.approve?.() },
     },
-    Server: { Invalidate: path => h.invalidated = path, IsLive: () => h.live, CanWrite: () => true, EncodeUri:encodeURIComponent, RequestAsync: async (...args) => {
+    Server: { OnEvent: () => ({Connect:fn=>h.inboxEvent=fn}),
+      Resource: () => ({status:h.inboxStatus ?? "ready",json:{data:h.inbox ?? []}}),
+      Invalidate: path => h.invalidated = path, IsLive: () => h.live, CanWrite: () => true, EncodeUri:encodeURIComponent, RequestAsync: async (...args) => {
       if (args[1] === "/api/model") return {ok:true,json:{data:[
         {providerID:"first",id:"org/example",variants:[{id:"low"},{id:"high"}]},
         {providerID:"second",id:"org/next",variants:[{id:"max"}]},
@@ -360,6 +362,46 @@ test("Force during a retry confirms before resuming the original pending steer o
   assert.deepEqual(h.calls.filter(x=>x[0]==="POST").map(x=>x[1]),[
     "/api/session/ses_a/prompt","/api/session/ses_a/background","/api/session/ses_a/interrupt?resume=true",
   ])
+})
+
+test("busy child Force requires actionable input or a pending selection", async () => {
+  const h = setup({},[],undefined,new Map())
+  h.field().editor.SetText("  ")
+  assert.equal(h.button("Force").disabled,true)
+  h.field().editor.press("Shift+Enter")
+  assert.deepEqual(h.calls,[])
+  h.field().editor.SetText("continue")
+  assert.equal(h.button("Force").disabled,false)
+  h.field().editor.SetText("")
+  assert.equal(h.button("Force").disabled,true)
+  h.session.serverId = "local"
+  h.bar().style.onFileDrop({paths:["/project/example.txt"]})
+  assert.equal(h.button("Force").disabled,false)
+  h.files()[0].style.onPress()
+  assert.equal(h.button("Force").disabled,true)
+})
+
+for (const model of ["first/org/example#low","second/org/next#max"]) test(`Force applies only ${model} with an empty draft`, async () => {
+  const h = setup({},[],undefined,new Map())
+  h.field().editor.SetText(`/model ${model}`)
+  h.field().onSubmit()
+  assert.equal(h.button("Force").disabled,false)
+  h.button("Force").onPress()
+  await h.done
+  assert.deepEqual(h.calls.map(x=>x[1]),["/api/session/ses_a/model"])
+  assert.equal(h.button("Force").disabled,true)
+})
+
+test("Force ignores unrelated inbox entries and disables after delivery", () => {
+  const h = retryingChild()
+  h.inboxStatus = "loading"
+  assert.equal(h.button("Force").disabled,true)
+  h.inboxStatus = "ready"
+  assert.equal(h.button("Force").disabled,false)
+  h.inbox = [{...h.accepted,delivery:"queue"},{...h.accepted,sessionID:"ses_b"},{...h.accepted,type:"synthetic"}]
+  h.inboxEvent({data:{sessionID:"ses_a"}})
+  assert.equal(h.invalidated,"/api/session/ses_a/inbox")
+  assert.equal(h.button("Force").disabled,true)
 })
 
 test("empty Force can recover an existing pending steer without submitting another message", async () => {

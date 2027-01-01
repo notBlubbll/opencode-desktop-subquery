@@ -164,6 +164,13 @@ function attachment(path: string, server: ServerService): Attachment | undefined
   return { path, name, uri: (drive ? "file:///" : "file://") + encoded }
 }
 
+type Inbox = { data: { id: string; type: string; delivery: string; sessionID: string }[] }
+
+function pendingSteer(inbox: Inbox | undefined, id: string, target?: string) {
+  return inbox?.data?.find(item => item.sessionID === id && item.type === "user" &&
+    item.delivery === "steer" && (!target || target === item.id))?.id
+}
+
 type Draft = {
   message: Editor
   pending: boolean
@@ -387,7 +394,19 @@ export default plugin.defineWindow((ctx) => {
       }
     })
   }
+  // Only inbox events invalidate the cached read; streaming tokens and editor
+  // redraws don't need another request.
+  server.OnEvent("session.inbox.", {server: "*"}).Connect(event => {
+    const data = event.data?.data ?? event.data
+    const id = data?.sessionID ?? data?.item?.sessionID
+    if (id) {
+      server.Invalidate(`/api/session/${id}/inbox`)
+      if (sessions.Routed()?.id === id) changed.Fire()
+    }
+  })
   sessions.RoutedChanged.Connect(() => {
+    const tab = sessions.Routed()
+    if (tab?.parentId) server.Invalidate(`/api/session/${tab.id}/inbox`)
     watchPanel()
     disarm()
     if (picker) { picker = undefined; popover.Close() }
@@ -606,8 +625,13 @@ export default plugin.defineWindow((ctx) => {
       const compact = available < 600 || layout.Narrow()
       const writable = server.IsLive() && server.CanWrite()
       const bottom = bottomToolbar.Get()
+      const empty = !message.Text().trim() && !draft.files.length
+      const inbox = parentId && busy && empty && writable && !draft.pending &&
+        session.status !== "waiting-question" && session.status !== "waiting-permission"
+        ? server.Resource<Inbox>(`/api/session/${id}/inbox`, "steers", {server: serverId}) : undefined
+      const waiting = inbox?.status === "ready" ? pendingSteer(inbox.json, id) : undefined
       const version = [key, name, current, selection, modelTitle, directory, busy, compact, left, right, width, writable, bottom,
-        message.Version(), revision].join("|")
+        message.Version(), waiting, revision].join("|")
 
       function active() {
         const tab = sessions.Routed()
@@ -852,18 +876,19 @@ export default plugin.defineWindow((ctx) => {
           return latest.ok && assistant?.retry && assistant.time.completed == null ? assistant.id : undefined
         }
         async function pending(target?: string) {
-          const result = await server.RequestAsync<{data: {id:string; type:string; delivery:string; sessionID:string}[]}>(
+          const result = await server.RequestAsync<Inbox>(
             "GET", `${base}/inbox`, undefined, options)
           if (!result.ok || !Array.isArray(result.json?.data)) throw Error("Inbox unavailable")
-          return result.json.data.find(item => item.sessionID === id && item.type === "user" &&
-            item.delivery === "steer" && (!target || target === item.id))?.id
+          const found = pendingSteer(result.json, id, target)
+          if (!found) server.Invalidate(`${base}/inbox`)
+          return found
         }
         let stopping = false
         try {
           if (!ready()) return false
           const retryId = expected ? await currentRetry() : undefined
           if (expected && !retryId) return false
-          const target = await pending(expected)
+          const target = await pending(expected ?? waiting)
           if (!target || !ready()) {
             if (!expected) popup("No pending steer to restart")
             return false
@@ -898,7 +923,8 @@ export default plugin.defineWindow((ctx) => {
 
       function recoverEmptyDraft() {
         if (!parentId || !sessions.Routed()?.busy || message.Text().trim() || draft.files.length) return false
-        run(async () => { await recoverPending() })
+        if (draft.nextModel && selection !== current) changeModelOnly()
+        else if (waiting) run(async () => { await recoverPending() })
         return true
       }
 
@@ -1001,6 +1027,7 @@ export default plugin.defineWindow((ctx) => {
           if (nextModel && nextModel !== before && !await applyModel(nextModel, before, true)) return
           let acceptedId: string | undefined
           if (!await post(path, body, true, value => { acceptedId = value })) return
+          if (parentId) server.Invalidate(`/api/session/${id}/inbox`)
           draft.files = []
           if (nextModel && draft.nextModel === nextModel) draft.nextModel = undefined
           if (message.Text() === text) message.SetText("")
@@ -1025,7 +1052,8 @@ export default plugin.defineWindow((ctx) => {
 
       return view.Memo("follow-up", version, () => {
         const locked = !writable || draft.pending
-        const disabled = locked || (!message.Text().trim() && !draft.files.length)
+        const disabled = locked || empty
+        const settingsOnly = parentId && empty && selection !== current
         const modelCommand = /^\/model(?:\s|$)/.test(message.Text())
         const side = /^\/(?:ask|btw)(?:\s|$)/.test(message.Text())
         const showQueue = busy && !modelCommand && !side
@@ -1046,8 +1074,9 @@ export default plugin.defineWindow((ctx) => {
           h: 28, align: "center", gap: 4, shrink: false }, [
           ...(showQueue ? [
             ui.button({ key: "force", text: confirmButton ? "Force?" : "Force", size: "small",
-              variant: confirmButton ? "danger" : "outline", disabled: parentId ? locked : disabled,
-              help: confirmButton ? confirmHelp : parentId ? disabled ? "Review restart with pending input" : backgroundHelp : forceHelp,
+              variant: confirmButton ? "danger" : "outline", disabled: locked || (empty && !settingsOnly && !waiting),
+              help: confirmButton ? confirmHelp : settingsOnly ? "Apply the model and reasoning level without sending" :
+                empty && waiting ? "Review restart with pending input" : parentId ? backgroundHelp : forceHelp,
               onPress: view.Handler(forceAction) }),
             ui.button({ key: "queue", text: "Queue", size: "small",
               variant: "outline", disabled, help: steerHelp,
