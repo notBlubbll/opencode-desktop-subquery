@@ -12,6 +12,7 @@ const DEFAULT_SIDEBAR = 240 // shell/view/sidebar.rs: SIDEBAR_W
 const panelWatcher = `
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $ErrorActionPreference = 'Stop'
+function startEvents($frame) {
 Add-Type -ReferencedAssemblies UIAutomationClient,UIAutomationTypes,WindowsBase,System.Windows.Forms -TypeDefinition @'
 using System;
 using System.Threading;
@@ -19,6 +20,7 @@ using System.Runtime.InteropServices;
 using System.Windows.Automation;
 public static class PanelEvents {
   static readonly AutoResetEvent changed = new AutoResetEvent(false);
+  public static volatile string Route = "0";
   delegate void Callback(IntPtr hook, uint kind, IntPtr window, int obj, int child, uint thread, uint time);
   static readonly Callback callback = OnEvent;
   static IntPtr target;
@@ -54,7 +56,11 @@ public static class PanelEvents {
     events.IsBackground = true;
     events.Start();
     var input = new Thread(() => {
-      while (Console.ReadLine() != null) changed.Set();
+      string line;
+      while ((line = Console.ReadLine()) != null) {
+        if (line.StartsWith("route ")) Route = line.Substring(6);
+        changed.Set();
+      }
     });
     input.IsBackground = true;
     input.Start();
@@ -63,46 +69,49 @@ public static class PanelEvents {
   public static void Coalesce() { Thread.Sleep(40); changed.Reset(); }
 }
 '@
+  [PanelEvents]::Start($frame)
+}
 $element = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 function byId($id) {
   [System.Windows.Automation.PropertyCondition]::new($element::AutomationIdProperty, $id)
 }
 $panelId = byId 'panel'
-$bodyId = byId 'panel-body'
 $scrollId = byId ('scroll-' + $env:SUBQUERY_SESSION)
 $panel = $null
+$frame = $null
 $last = ''
 $started = $false
 $retry = 0
-$settle = -1
+$settle = 650
 do {
   try {
+    $route = if ($started) { [PanelEvents]::Route } else { '0' }
     if (!$panel) {
-      foreach ($app in (Get-Process -Name opencode-desktop)) {
-        $filter = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $app.Id)
-        foreach ($win in $element::RootElement.FindAll($scope::Children, $filter)) {
-          $candidate = $win.FindFirst($scope::Descendants, $panelId)
-          if (!$candidate) { continue }
-          $body = $candidate.FindFirst($scope::Children, $bodyId)
-          if ($body -and $body.FindFirst($scope::Children, $scrollId)) {
-            $panel = $candidate
+      if (!$frame) {
+        $windows = @(
+          foreach ($app in (Get-Process -Name opencode-desktop)) {
+            $filter = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $app.Id)
+            foreach ($win in $element::RootElement.FindAll($scope::Children, $filter)) {
+              if ($win.FindFirst($scope::Descendants, $panelId)) { $win }
+            }
+          }
+        )
+        # A single window can be measured before its timeline has mounted.
+        foreach ($win in $windows) {
+          if ($windows.Count -eq 1 -or $win.FindFirst($scope::Descendants, $scrollId)) {
             $frame = $win
             break
           }
         }
-        if ($panel) { break }
       }
+      if ($frame) { $panel = $frame.FindFirst($scope::Descendants, $panelId) }
     }
     if ($panel) {
-      if (!$started) {
-        [PanelEvents]::Start($frame)
-        $started = $true
-      }
       $outer = $frame.Current.BoundingRectangle
       $inner = $panel.Current.BoundingRectangle
       if ($outer.Width -gt 0 -and $inner.Width -gt 0) {
-        $line = '{0} {1} {2}' -f $outer.Width, ($inner.Left - $outer.Left), ($outer.Right - $inner.Right)
+        $line = '{0} {1} {2} {3}' -f $outer.Width, ($inner.Left - $outer.Left), ($outer.Right - $inner.Right), $route
         if ($line -ne $last) { [Console]::WriteLine($line); $last = $line }
       }
       $retry = 0
@@ -110,12 +119,19 @@ do {
   } catch { $panel = $null }
   # A tab can mount after routing. Bound discovery retries and block indefinitely
   # between events. Take a final sample after Desktop's animated transitions.
-  if (!$panel -and ++$retry -le 6) { [void][PanelEvents]::Wait(350); continue }
+  if (!$panel -and ++$retry -le 6) { Start-Sleep -Milliseconds 350; continue }
+  # First paint must not wait on C# compilation or event registration.
+  if ($panel -and !$started) {
+    startEvents $frame
+    $started = $true
+    continue
+  }
   if (!$started) { break }
   if ([PanelEvents]::Wait($settle)) {
     [PanelEvents]::Coalesce()
+    if ($route -ne [PanelEvents]::Route) { $panel = $null }
     $settle = 650
-  } else { $settle = -1 }
+  } else { $panel = $null; $settle = -1 }
 } while ($true)
 `
 // Desktop 2.6.7: session-view/src/composer/view.rs and opencode-ui/src/style.rs.
@@ -245,14 +261,21 @@ export default plugin.defineWindow((ctx) => {
   const changed = ctx.CreateSignal()
   let measured: { id: string; width: number; left: number; right: number; fresh: boolean } | undefined
   let stopWatcher: (() => void) | undefined
+  let routeWatcher: (() => boolean) | undefined
+  let liveLeft: { width: number; left: number } | undefined
   let notifyLayout: ((width: number, side: number) => void) | undefined
   function watchPanel() {
+    const tab = sessions.Routed()
+    if (ctx.GetService("App")?.Platform !== "windows") return
+    // The session list belongs to the window. Measure it on the main tab so
+    // first-time children can use its current edge before their timeline loads.
+    measured = undefined
+    if (tab && routeWatcher?.()) return
     stopWatcher?.()
     stopWatcher = undefined
+    routeWatcher = undefined
     notifyLayout = undefined
-    measured = undefined
-    const tab = sessions.Routed()
-    if (!tab?.parentId || ctx.GetService("App")?.Platform !== "windows") return
+    if (!tab) return
     const id = tab.id
     try {
       const watcher = ctx.GetService("Process").Spawn({
@@ -262,6 +285,11 @@ export default plugin.defineWindow((ctx) => {
       const stop = () => watcher.Kill()
       stopWatcher = stop
       let previous = ""
+      let route = 0
+      routeWatcher = () => {
+        previous = ""
+        return watcher.Write(`route ${++route}\n`)
+      }
       notifyLayout = (width, side) => {
         const next = `${width}:${side}`
         if (previous && previous !== next) task.spawn(() => {
@@ -271,14 +299,19 @@ export default plugin.defineWindow((ctx) => {
       }
       watcher.Output.Connect((stream, line) => {
         if (stream !== "stdout" || stopWatcher !== stop) return
-        const [width, left, right] = line.trim().split(/\s+/).map(Number)
+        const [width, left, right, generation = 0] = line.trim().split(/\s+/).map(Number)
+        const current = sessions.Routed()
+        if (!current || generation !== route) return
         if (!(left >= 0 && right >= 0 && width > left + right && Number.isFinite(width))) return
-        measured = { id, width, left, right, fresh: true }
+        liveLeft = {width, left}
+        if (!current.parentId) return
+        measured = { id: current.id, width, left, right, fresh: true }
         changed.Fire()
       })
       watcher.Exited.Connect(() => {
         if (stopWatcher !== stop) return
         stopWatcher = undefined
+        routeWatcher = undefined
         notifyLayout = undefined
         measured = undefined
         changed.Fire()
@@ -609,6 +642,7 @@ export default plugin.defineWindow((ctx) => {
         sameLayout ? cached.right :
         desktop ? ROW_INSET + (side > 0 ? side + ROW_GAP : 0) : 0
       const left = bounds ? width! * bounds.left / bounds.width :
+        desktop && liveLeft ? width * liveLeft.left / liveLeft.width :
         sameLayout ? cached.left :
         desktop ? Math.min(cached?.left ?? ROW_INSET + sidebar.Get(), Math.max(ROW_INSET, width - right - 240)) : 0
       if (bounds?.fresh && desktop) {

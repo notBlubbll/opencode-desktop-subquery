@@ -34,7 +34,7 @@ function setup(options = {}, editors = [], hotState, settings = new Map([["botto
   const services = {
     App: {Platform:options.platform},
     Process: {Spawn(spec) {
-      const watcher = { spec, writes:[], Write:text=>watcher.writes.push(text), Kill:()=>watcher.killed=true, Output:{Connect:fn=>watcher.output=fn},
+      const watcher = { spec, writes:[], Write:text=>{watcher.writes.push(text);return true}, Kill:()=>watcher.killed=true, Output:{Connect:fn=>watcher.output=fn},
         Exited:{Connect:fn=>watcher.exit=fn} }
       h.watcher = watcher
       return watcher
@@ -861,18 +861,34 @@ test("Windows only signals the helper when window or side dimensions change", ()
   assert.deepEqual(h.watcher.writes,["layout\n","layout\n"])
 })
 
-test("Windows releases the watcher and ignores late bounds when changing tabs", () => {
+test("first child render inherits the live main sidebar and uses the child's own right pane", () => {
+  const h = setup({platform:"windows", sidebarWidth:329})
+  h.session.parentId = undefined
+  h.routeChanged()
+  h.watcher.output("stdout","1500 250 12 1")
+  h.session = {...h.session,id:"ses_new",parentId:"ses_a"}
+  h.right = 300
+  h.routeChanged()
+  assert.equal(h.render().style.pl,200)
+  assert.equal(h.render().style.pr,316)
+  h.watcher.output("stdout","1500 300 12 1")
+  assert.equal(h.render().style.pl,200)
+  h.watcher.output("stdout","1500 250 396 2")
+  assert.equal(h.render().style.pr,316.8)
+})
+
+test("Windows reuses its window watcher, drops stale events and releases it on leaving sessions", () => {
   const h = setup({platform:"windows"})
   const first = h.watcher
   h.session.id = "ses_b"
   h.routeChanged()
-  assert.equal(first.killed,true)
+  assert.deepEqual(first.writes,["route 1\n"])
   const second = h.watcher
-  second.output("stdout","1200 190 12")
+  assert.equal(first,second)
+  second.output("stdout","1200 190 12 1")
   first.output("stdout","1200 100 8")
-  first.exit()
   assert.equal(h.render().style.pl,190)
-  h.session.parentId = undefined
+  h.session = undefined
   h.routeChanged()
   assert.equal(second.killed,true)
   assert.equal(h.watcher,second)
